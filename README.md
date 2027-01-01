@@ -4,7 +4,7 @@ A small always-on-top hardware overlay for Windows: CPU, GPU and disk temperatur
 
 ## Download
 
-Get `ShowMyTemps.exe` from [Releases](https://github.com/sswird/showmytemps/releases). One file, no installation, no .NET needed. It asks for administrator rights because Windows only allows reading CPU temperature and FPS that way.
+Get `ShowMyTemps.exe` from [Releases](https://github.com/sswird/showmytemps/releases). One small file, no installation. It needs the free [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0); if it is missing, Windows offers the download link when you start the app. It asks for administrator rights because Windows only allows reading CPU temperature and FPS that way.
 
 ## What it does
 

@@ -68,6 +68,14 @@ static class Check
                 }
         Console.WriteLine("checks ok");
         if (args is ["sensors"]) Sensors();
+        else if (args is ["etl", var file])
+        {
+            // reading a recorded trace exercises the same structures as live FPS, without administrator rights
+            var seen = new List<(Guid, int Id, int Pid, double Ms)>();
+            Etw.Listen(file, file: true, (g, id, pid, ms) => seen.Add((g, id, pid, ms)));
+            foreach (var x in seen.Take(4).Append(seen[^1])) Console.WriteLine($"{x.Item1} id {x.Id} pid {x.Pid} {DateTime.FromFileTime((long)(x.Ms * 10_000)):u}");
+            Console.WriteLine($"{seen.Count} events");
+        }
         else if (args.Length > 0) Pictures(args[0], every);
     }
 
@@ -77,10 +85,12 @@ static class Check
         using var hub = new SensorHub { Groups = [.. Metrics.Groups], Everything = true, IntervalMs = 500 };
         var got = new System.Collections.Concurrent.BlockingCollection<Reading>();
         hub.Updated += got.Add;
+        hub.Fps.Start();
         hub.Start();
         for (int i = 0; i < 3; i++) got.Take();
         var r = got.Take();
         Console.WriteLine($"{r.CpuName} | {r.GpuName} | VRAM {r.VramTotal:0.0} | RAM {r.RamTotal:0.0} | {r.All.Count} sensors | {r.Error}");
+        Console.WriteLine($"FPS: {hub.Fps.Error ?? "listening"}");
         foreach (var m in Metrics.All) { var (n, u) = Metrics.Format(m, r[m.Id], false); Console.WriteLine($"{m.Id,-12} {n}{u}"); }
     }
 

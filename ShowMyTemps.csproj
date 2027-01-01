@@ -24,6 +24,7 @@
     <None Remove="Tests\**" />
     <EmbeddedResource Include="app.ico" LogicalName="app.ico" />
     <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
-    <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="3.2.8" />
+    <!-- pulled in by the sensor library; its native part is for Linux -->
+    <PackageReference Include="Mono.Posix.NETStandard" Version="1.0.0" ExcludeAssets="native" />
   </ItemGroup>
 </Project>

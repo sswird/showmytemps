@@ -2,7 +2,3 @@ ShowMyTemps uses the following third-party material:
 
 == LibreHardwareMonitorLib — https://github.com/LibreHardwareMonitor/LibreHardwareMonitor ==
 Mozilla Public License 2.0
-
-== Microsoft.Diagnostics.Tracing.TraceEvent - https://github.com/microsoft/perfview ==
-
-The MIT License (MIT). Copyright (c) .NET Foundation and Contributors

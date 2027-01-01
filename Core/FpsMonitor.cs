@@ -1,6 +1,3 @@
-using Microsoft.Diagnostics.Tracing;
-using Microsoft.Diagnostics.Tracing.Session;
-
 namespace ShowMyTemps;
 
 /// FPS of the foreground app, from the "present" events Windows emits for DirectX 9-12 (nothing is injected into the game).
@@ -10,47 +7,40 @@ sealed class FpsMonitor
     static readonly Guid Dxgi = new("CA11C036-0102-4A2D-A6AD-F03CFED5D3C9"), D3D9 = new("783ACA0A-790E-4D7F-8451-AA850511C6B9");
 
     readonly Dictionary<int, Queue<double>> _presents = [];
-    TraceEventSession? _session;
+    const string Session = "ShowMyTemps-FPS";
+    bool _running;
     double _latest;
 
     public string? Error { get; private set; }
 
     public void Start()
     {
-        if (_session != null) return;
+        if (_running || Error != null) return; // it will not start working by itself, so do not retry on every settings change
         try
         {
-            var session = _session = new TraceEventSession("ShowMyTemps-FPS") { StopOnDispose = true };
-            session.EnableProvider(Dxgi, TraceEventLevel.Informational);
-            session.EnableProvider(D3D9, TraceEventLevel.Informational);
-            session.Source.AllEvents += OnEvent;
-            new Thread(() => { try { session.Source.Process(); } catch (Exception ex) { Error = ex.Message; } })
+            Etw.Start(Session, Dxgi, D3D9);
+            _running = true;
+            new Thread(() => { try { Etw.Listen(Session, file: false, OnEvent); } catch (Exception ex) { Error = ex.Message; } })
             { IsBackground = true, Name = "fps", Priority = ThreadPriority.BelowNormal }.Start();
-            Error = null;
         }
-        catch (Exception ex)
-        {
-            Error = ex.Message;
-            Stop();
-        }
+        catch (Exception ex) { Error = ex.Message; }
     }
 
     public void Stop()
     {
-        try { _session?.Dispose(); } catch { }
-        _session = null;
+        if (!_running) return;
+        _running = false;
+        Etw.Stop(Session); // ends the listening thread as well
         lock (_presents) _presents.Clear();
     }
 
-    void OnEvent(TraceEvent e)
+    void OnEvent(Guid provider, int id, int pid, double t)
     {
-        int id = (int)e.ID;
-        if (!(e.ProviderGuid == Dxgi ? id is 42 or 55 : e.ProviderGuid == D3D9 && id == 1)) return;
-        double t = e.TimeStampRelativeMSec;
+        if (!(provider == Dxgi ? id is 42 or 55 : provider == D3D9 && id == 1)) return;
         lock (_presents)
         {
             _latest = Math.Max(_latest, t);
-            if (!_presents.TryGetValue(e.ProcessID, out var q)) _presents[e.ProcessID] = q = new(1024);
+            if (!_presents.TryGetValue(pid, out var q)) _presents[pid] = q = new(1024);
             q.Enqueue(t);
             while (t - q.Peek() > 10_000) q.Dequeue();
         }
@@ -58,7 +48,7 @@ sealed class FpsMonitor
 
     public (float? Fps, float? Ms, float? Low) Read()
     {
-        if (_session == null) return default;
+        if (!_running) return default;
         Win32.GetWindowThreadProcessId(Win32.GetForegroundWindow(), out int pid);
         if (pid == Environment.ProcessId) return default;
         lock (_presents)
