@@ -15,6 +15,8 @@ static class Check
         if (!Equals(got, want)) throw new Exception($"{what}: expected {want}, got {got}");
     }
 
+    static string Here([System.Runtime.CompilerServices.CallerFilePath] string path = "") => path;
+
     static Metric M(string id) => Metrics.All.First(m => m.Id == id);
 
     [STAThread]
@@ -51,10 +53,30 @@ static class Check
         Is(OverlayWindow.Position(0, 0, 1920, 1080, 200, 100, s).X, 0, "stays on the monitor");
 
         var v1 = Settings.ImportV1("""{"Language":"tr","Layout":17,"Scale":90,"Accent":"heat","CpuWarn":95,"CpuHot":90,"Items":[{"Id":"fps","On":true},{"Id":"cpu.temp","On":false},{"Id":"old.thing","On":true}]}""");
-        Is((v1.Language, v1.Scale, v1.HeatColors, string.Join(",", v1.Items)), ("tr", 90, true, "fps"), "v1 import");
+        Is((v1.Language, v1.Scale, v1.Look.HeatColors, string.Join(",", v1.Items)), ("tr", 90, true, "fps"), "v1 import");
+
+        var v20 = Settings.Parse("""{"Design":7,"Opacity":50,"Radius":20,"HeatColors":true,"Accent":"#4FA8E8","LightOverlay":false,"Items":["fps"]}""");
+        Is((v20.Look.Opacity, v20.Look.Radius, v20.Look.HeatColors, v20.Look.Accent, v20.Looks.Count), (50, 20, true, "#4FA8E8", 1), "the one shared look of 2.1 goes to its design");
+        v20.Design = 3;
+        Is(v20.Look.Opacity, null, "and not to the others");
+
+        var own = Settings.Parse("""{"Order":["net.up","gpu.load","nonsense","gpu.load"],"Looks":{"0":{"Text":"#12","Parts":{"cpu":"#FF0000"},"Opacity":400},"5":null}}""");
+        Is(string.Join(",", own.Ordered().Select(g => g.Key)), "net,gpu,fps,cpu,ram,disk,sys", "own group order, new groups at the end");
+        Is(string.Join(",", own.Ordered().First(g => g.Key == "gpu").Take(2).Select(m => m.Id)), "gpu.load,gpu.temp", "own value order");
+        Is((own.Order.Count, own.LookOf(0).Opacity, own.LookOf(5).Text), (Metrics.All.Length, 100, ""), "broken entries are repaired");
+        var panel = OverlayView.Designs[0];
+        Is(OverlayView.ColorOf(own.LookOf(0), panel, "text"), OverlayView.ColorOf(new(), panel, "text"), "half-typed color is ignored");
+        Is(OverlayView.ColorOf(own.LookOf(0), panel, "cpu"), Colors.Red, "own color for one part");
         Is(v1.Limits["cpu"][1], 90, "nonsense limits are replaced");
 
         Is(OverlayView.Order.Order().SequenceEqual(Enumerable.Range(0, OverlayView.Designs.Length)), true, "gallery lists every design once");
+
+        // dragging: a short row above a tall one, and chips that wrap onto a second line
+        List<Rect> column = [new(0, 0, 300, 40), new(0, 40, 300, 100)];
+        Is((MainWindow.DropIndex(column, 0, new(9, 60)), MainWindow.DropIndex(column, 0, new(9, 100))), (0, 1), "only past the middle");
+        Is(MainWindow.DropIndex([column[1] with { Y = 0 }, column[0] with { Y = 100 }], 1, new(9, 100)), 1, "and it stays there");
+        List<Rect> wrapped = [new(0, 0, 80, 30), new(80, 0, 50, 30), new(0, 30, 60, 30), new(60, 30, 60, 30)];
+        Is((MainWindow.DropIndex(wrapped, 0, new(120, 9)), MainWindow.DropIndex(wrapped, 0, new(70, 40)), MainWindow.DropIndex(wrapped, 3, new(500, 9))), (1, 3, 3), "chips across lines");
 
         // every design has to cope with any mix of values, including none
         var every = Metrics.All.Select(m => m.Id).ToHashSet();
@@ -67,6 +89,8 @@ static class Check
                 {
                     var v = new OverlayView();
                     v.Show(new Settings { Items = items }, r, OverlayView.SampleHistory, d);
+                    Render(v, null);
+                    v.Show(new Settings { Items = items, DeviceNames = true, Names = { ["ram"] = "a very long name!!" }, Looks = { [d] = new() { Font = "No such font", Back = "x", Parts = { ["cpu"] = "" } } } }, r, OverlayView.SampleHistory, d);
                     Render(v, null);
                 }
         var half = OverlayView.Blend(new() { Values = { ["cpu.temp"] = 40, ["sys.time"] = 10 } }, new() { Values = { ["cpu.temp"] = 60, ["sys.time"] = 20, ["fps"] = 90 } }, 0.5f);
@@ -124,7 +148,7 @@ static class Check
         // the app gets this from its message loop
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         Directory.CreateDirectory(dir);
-        foreach (var (name, settings) in new[] { ("default", new Settings()), ("all", new Settings { Items = every, HeatColors = true }), ("light", new Settings { LightOverlay = true }) })
+        foreach (var (name, settings) in new[] { ("default", new Settings()), ("all", new Settings { Items = every }), ("names", new Settings { DeviceNames = true, Names = { ["ram"] = "G.Skill 32 GB" } }) })
         {
             var sheet = new WrapPanel { Width = 1300, Background = new SolidColorBrush(Color.FromRgb(0x5A, 0x60, 0x66)) };
             for (int d = 0; d < OverlayView.Designs.Length; d++)
@@ -147,8 +171,6 @@ static class Check
         for (int i = 0; i < History.Length; i++) app.History.Add(new Reading { Values = OverlayView.Sample.Values.ToDictionary(p => p.Key, p => OverlayView.SampleHistory[p.Key][i]) });
         app.Overlay = new OverlayWindow(app);
         foreach (var (id, v) in OverlayView.Sample.Values) app.Peaks[id] = v * 1.1f;
-        Is(MainWindow.Desktop(Path.Combine(dir, "designs-default.png")) is DrawingBrush, true, "wallpaper loads");
-        Is(MainWindow.Desktop(Path.Combine(dir, "missing.png")) is SolidColorBrush, true, "no wallpaper");
 
         // the opening screen has to end by itself
         var splashed = new SplashWindow(app) { WindowStartupLocation = WindowStartupLocation.Manual, Left = -6000 };
@@ -165,20 +187,49 @@ static class Check
         Console.WriteLine($"opening screen: {clock.Elapsed.TotalSeconds:0.0} s at {frames / clock.Elapsed.TotalSeconds:0} FPS");
 
         app.Settings.Welcomed = true;
+        app.Settings.Design = 30;
+        app.ApplyTheme();
+        // quitting closes the overlay before the main window, which still reports changes afterwards
+        var gone = new OverlayWindow(app);
+        new System.Windows.Interop.WindowInteropHelper(gone).EnsureHandle();
+        gone.Close();
+        gone.Refresh();
+
+        string picked = "";
+        var colors = MainWindow.PaletteBox(Colors.Orange, c => picked = c, () => { });
+        ((TextBox)((StackPanel)colors.Child).Children[1]).Text = "#12";
+        Is(picked, "", "half-typed color is not applied");
+        ((Button)((System.Windows.Controls.Primitives.UniformGrid)((StackPanel)colors.Child).Children[0]).Children[7]).RaiseEvent(new(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        Is(picked, "#FF6B5E", "swatch click");
+        Render(colors, Path.Combine(dir, "colors.png"), Brushes.DimGray);
+
+        // a misspelled theme brush would silently leave things transparent
+        string source = Path.Combine(Path.GetDirectoryName(Here())!, "..", "UI");
+        var names = Directory.GetFiles(source).SelectMany(f => System.Text.RegularExpressions.Regex.Matches(File.ReadAllText(f), "(?:\"|DynamicResource )([A-Za-z]+(?:Color[A-Za-z]*Brush|ButtonStyle))[\"}]").Select(m => m.Groups[1].Value)).Distinct();
+        foreach (var n in names) Is(app.TryFindResource(n) != null, true, "theme has " + n);
+
         foreach (var (theme, turkish) in new[] { (ThemeMode.Dark, false), (ThemeMode.Light, true) })
         {
-            app.ThemeMode = theme;
+            app.Settings.AppTheme = theme.Value;
+            app.ApplyTheme();
             Lang.Turkish = turkish;
             var w = new MainWindow(app) { WindowStartupLocation = WindowStartupLocation.Manual, Left = -6000, Top = 0, ShowInTaskbar = false, ShowActivated = false };
             w.Show();
             var nav = w.Nav;
-            for (int p = 0; p < 5; p++)
+            for (int p = 0; p < 4; p++)
             {
                 nav.SelectedIndex = p;
                 w.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
                 var root = (FrameworkElement)w.Content;
                 // the window background is see-through (Mica), so stand in for it
                 Save(root, root.RenderSize, Path.Combine(dir, $"page{p}-{(turkish ? "light" : "dark")}.png"), theme == ThemeMode.Dark ? new SolidColorBrush(Color.FromRgb(32, 32, 32)) : new SolidColorBrush(Color.FromRgb(243, 243, 243)), 1);
+            }
+            w.Nav.SelectedIndex = 1;
+            for (int t = 0; t < 4; t++)
+            {
+                w.OpenTab(t);
+                w.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                Save((FrameworkElement)w.Content, ((FrameworkElement)w.Content).RenderSize, Path.Combine(dir, $"tab{t}-{(turkish ? "light" : "dark")}.png"), theme == ThemeMode.Dark ? new SolidColorBrush(Color.FromRgb(32, 32, 32)) : new SolidColorBrush(Color.FromRgb(243, 243, 243)), 1);
             }
             w.Close();
         }

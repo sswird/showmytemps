@@ -16,7 +16,9 @@ sealed record Design(string En, string Tr, string Family, Func<OverlayView, Grou
     public bool Outline;
     /// Made of square pixels: no smoothing, or hairlines show between them.
     public bool Crisp;
-    public double? Radius;
+    public double Radius = 8;
+    public int Opacity = 85;
+    public Dictionary<string, string>? Parts;
     public string Name => Lang.L(En, Tr);
 }
 
@@ -57,10 +59,15 @@ sealed partial class OverlayView
         new("Label maker", "Etiket makinesi", "paper", (v, g) => v.Labels(g)) { Font = Din, Bare = true },
         new("In words", "Cümleyle", "play", (v, g) => v.Words(g)) { Back = "#FFFFFF", Ink = "#222222", Accent = "#222222", Font = "Georgia", Radius = 4 },
         new("Nested arcs", "İç içe yaylar", "gauge", (v, g) => v.Arcs(g)) { Back = "#14161A" },
+        new("Classic", "Klasik", "clean", (v, g) => v.Classic(g))
+        {
+            Back = "#000000", Ink = "#FF8B1F", Accent = "#FF8B1F", Font = Code, Radius = 0, Opacity = 45,
+            Parts = new() { ["gpu"] = "#2BB673", ["cpu"] = "#2D9CE8", ["ram"] = "#2D9CE8", ["fps"] = "#E39A9A", ["disk"] = "#C7A5E8", ["net"] = "#E8D06A", ["sys"] = "#CFCFCF" },
+        },
     ];
 
     /// Order on screen: a mix of families first, then whatever is left.
-    public static readonly int[] Order = [.. new[] { 9, 12, 10, 0, 20, 24, 17, 14, 26, 19, 23, 13, 5, 18, 15, 22, 7, 27, 25, 11, 16, 28 }.Union(Enumerable.Range(0, Designs.Length))];
+    public static readonly int[] Order = [.. new[] { 30, 9, 12, 10, 0, 20, 24, 17, 14, 26, 19, 23, 13, 5, 18, 15, 22, 7, 27, 25, 11, 16, 28 }.Union(Enumerable.Range(0, Designs.Length))];
 
     public static (string Key, string Name)[] Families =>
     [
@@ -104,10 +111,10 @@ sealed partial class OverlayView
     }
 
     /// "CPU temp", "Frame time": a short name that makes sense on its own.
-    static string Caption(Metric m) => m.Group == "fps" ? m.Name : $"{Metrics.Short(m.Group)} {Tiny(m)}".TrimEnd();
+    string Caption(Metric m) => m.Group == "fps" ? m.Name : $"{Title(m.Group)} {Tiny(m)}".TrimEnd();
 
     (string Num, string Unit) Parts(Metric m) => Metrics.Format(m, _r[m.Id], _s.Fahrenheit);
-    Brush Group(string g) => Frozen(_s.Accent.Length > 0 ? AccentColor(_s, _look) : GroupColor(g));
+    Brush Group(string g) => Frozen(ColorOf(_mine, _design, g));
 
     // ---------- instruments ----------
 
@@ -162,13 +169,13 @@ sealed partial class OverlayView
             var (n, u) = Parts(m);
             string small = string.Join("  ", items.Where(i => i != m).Take(2).Select(i => { var (a, b) = Parts(i); return a + b; }));
             double red = m.Kind == Kind.Temp && _s.Limits.TryGetValue(key, out var l) ? l[1] : 90;
-            if (_dc != null) Dial(_dc, new(x + r, pad + r), r, 100 * Metrics.Fraction(m, _r)!.Value, red, n + u.Trim(), small, Metrics.Short(key), VisualTreeHelper.GetDpi(this).PixelsPerDip);
+            if (_dc != null) Dial(_dc, new(x + r, pad + r), r, 100 * Metrics.Fraction(m, _r)!.Value, red, n + u.Trim(), small, Title(key), VisualTreeHelper.GetDpi(this).PixelsPerDip);
             x += r * 2 + 8;
         }
         double w = x - 8 + pad, h = dials.Count > 0 ? pad * 2 + r * 2 : pad;
         if (rest.Count > 0)
         {
-            double need = rest.Sum(m => Slot(m, 15, true) + 18) + groups.Except(dials).Sum(g => Text(Metrics.Short(g.Key), 11, _dim, true).Width + 6) - 18, tx = pad;
+            double need = rest.Sum(m => Slot(m, 15, true) + 18) + groups.Except(dials).Sum(g => Text(Title(g.Key), 11, _dim, true).Width + 6) - 18, tx = pad;
             w = Math.Max(w, need + pad * 2);
             tx = (w - need) / 2;
             foreach (var (key, items) in groups.Except(dials))
@@ -183,24 +190,25 @@ sealed partial class OverlayView
 
     Size Thermometers(Groups groups)
     {
-        const double pad = 16, tube = 96, cell = 62;
+        const double pad = 16, tube = 96;
         var temps = groups.SelectMany(g => g.Items).Where(m => m.Kind == Kind.Temp).ToList();
+        double cell = Math.Max(62, temps.Select(m => Text(Title(m.Group), 11, _fg, true).Width + 14).DefaultIfEmpty(0).Max());
         var rest = groups.SelectMany(g => g.Items).Where(m => m.Kind != Kind.Temp).ToList();
         double x = pad;
         foreach (var m in temps)
         {
-            double cx = x + 14, bottom = pad + tube + 8, f = Metrics.Fraction(m, _r) ?? 0;
+            double cx = x + 14 + (cell - 62) / 2, bottom = pad + tube + 8, f = Metrics.Fraction(m, _r) ?? 0;
             Brush mercury = _s.Heat(m, _r[m.Id]) == 1 ? Of("#E08A1E") : _accent;
             Box(new(cx - 7, pad, 14, tube + 8), Of("#FFFFFF"), 7);
             _dc?.DrawRoundedRectangle(null, Stroke(_dim, 1.2), new(cx - 7, pad, 14, tube + 8), 7, 7);
             _dc?.DrawEllipse(mercury, Stroke(_dim, 1.2), new(cx, bottom + 4), 12, 12);
             Box(new(cx - 3, pad + 6 + (tube - 6) * (1 - f), 6, (tube - 6) * f + 8), mercury, 3);
             for (int i = 0; i <= 10; i++) Line(cx + 9, pad + 6 + (tube - 6) * i / 10, cx + (i % 5 == 0 ? 17 : 13), pad + 6 + (tube - 6) * i / 10, _dim);
-            Run(cx, bottom + 30, 0.5, (Caption(m).Split(' ')[0], 11, _fg, true));
+            Run(cx, bottom + 30, 0.5, (Title(m.Group), 11, _fg, true));
             Val(m, 15, cx, bottom + 46, 0.5, true);
             x += cell;
         }
-        double w = temps.Count > 0 ? x - cell + 50 : pad, y = pad + 8;
+        double w = temps.Count > 0 ? x - 12 : pad, y = pad + 8;
         if (rest.Count > 0)
         {
             double name = rest.Max(m => Text(Caption(m), 12, _dim, false).Width), val = rest.Max(m => Slot(m, 13, true)), left = w + 6;
@@ -217,7 +225,8 @@ sealed partial class OverlayView
 
     Size Monitor(Groups groups)
     {
-        const double w = 330, row = 50;
+        const double row = 50;
+        double side = Math.Max(104, groups.Max(g => Text(Title(g.Key), 11, _fg, true).Width + g.Items.Skip(1).Take(2).Select(m => Slot(m, 13)).DefaultIfEmpty(0).Max()) + 22), w = 226 + side;
         double y = 6;
         for (double gx = 0; gx <= w; gx += 15) Line(gx, 0, gx, 12 + groups.Count * row, Of("#0F2A1C"));
         for (double gy = 0; gy <= 12 + groups.Count * row; gy += 15) Line(0, gy, w, gy, Of("#0F2A1C"));
@@ -238,9 +247,9 @@ sealed partial class OverlayView
                 }
                 Shape(null, Stroke(ink, 1.6), false, [.. pts]);
             }
-            Run(w - 104, y + 11, 0, (Metrics.Short(key), 11, ink, true));
+            Run(w - side, y + 11, 0, (Title(key), 11, ink, true));
             var (n, u) = Parts(m);
-            Run(w - 104, y + 31, 0, (n, 26, _s.Heat(m, _r[m.Id]) == 2 ? Hot : ink, true), (u, 11, Fade(ink, 170), false));
+            Run(w - side, y + 31, 0, (n, 26, _s.Heat(m, _r[m.Id]) == 2 ? Hot : ink, true), (u, 11, Fade(ink, 170), false));
             for (int i = 1; i < Math.Min(3, items.Count); i++) { var (a, b) = Parts(items[i]); Run(w - 8, y + 11 + (i - 1) * 18, 1, (a, 13, ink, false), (b, 9, Fade(ink, 170), false)); }
             y += row;
         }
@@ -254,7 +263,8 @@ sealed partial class OverlayView
         double x = pad, top = pad + 14;
         foreach (var (key, items) in groups)
         {
-            double start = x;
+            double start = x, spare = Math.Max(0, Text(Title(key), 11, _dim, true).Width + 4 - items.Sum(m => Math.Max(cell, Slot(m, 12) + 8)));
+            x += spare / 2;
             foreach (var m in items)
             {
                 double w = Math.Max(cell, Slot(m, 12) + 8);
@@ -268,6 +278,7 @@ sealed partial class OverlayView
                 }
                 x += w;
             }
+            x += spare / 2;
             Label(key, (start + x) / 2, top + count * (seg + gap) + 10, 0.5);
             x += 8;
         }
@@ -278,7 +289,8 @@ sealed partial class OverlayView
     {
         var axes = groups.SelectMany(g => g.Items).Where(m => Metrics.Fraction(m, _r) != null).Take(8).ToList();
         if (axes.Count < 3) return Panel(groups); // needs a surface to draw
-        const double r = 70, w = 280;
+        const double r = 70;
+        double w = Math.Max(280, 2 * (r + 24 + axes.Max(m => Text(Caption(m), 10, _dim, false).Width)));
         var c = new Point(w / 2, 110);
         double A(int i) => -90 + 360.0 * i / axes.Count;
         for (int ring = 1; ring <= 4; ring++) Shape(ring == 4 ? _tile : null, Stroke(_track, 1), true, [.. axes.Select((_, i) => At(c, r * ring / 4, A(i)))]);
@@ -379,6 +391,7 @@ sealed partial class OverlayView
         int cols = items.Count <= 4 ? 2 : items.Count <= 9 ? 3 : 4, rows = (items.Count + cols - 1) / cols;
         var size = new Size();
         double cellW = items.Max(m => SegmentsWidth(Cells(m), 24) + Text(Parts(m).Unit.Trim(), 9, _dim, true).Width) + 16;
+        cellW = Math.Max(cellW, items.Max(m => Text(Caption(m).ToUpperInvariant(), 9, _fg, true).Width) + 16);
         size = new(rim * 2 + pad * 2 + cols * cellW, rim * 2 + rows * cellH + 6);
         Box(new(size), Frozen(Color.FromRgb(0x2E, 0x31, 0x35)), 10);
         Box(new(rim, rim, size.Width - rim * 2, size.Height - rim * 2), _bg, 4);
@@ -405,8 +418,8 @@ sealed partial class OverlayView
         foreach (var (key, items) in groups)
         {
             double x = pad;
-            Run(x, y + 8, 0, (Metrics.Short(key).ToLowerInvariant(), size, _dim, false));
-            x += ch * 6;
+            Run(x, y + 8, 0, (Title(key).ToLowerInvariant(), size, _dim, false));
+            x += ch * Math.Max(6, groups.Max(g => Title(g.Key).Length) + 2);
             foreach (var m in items)
             {
                 var (n, u) = Parts(m);
@@ -449,7 +462,7 @@ sealed partial class OverlayView
                 Box(new(x - 1, top + h / 2 - 4, 2, 8), Of("#0B0B0C"), 0);
                 x += cw + 2;
             }
-            double foot = Run((start + x - 2) / 2, top + h + 13, 0.5, (Metrics.Short(key) + " ", 11, _dim, true), (u.Trim(), 11, _dim, false));
+            double foot = Run((start + x - 2) / 2, top + h + 13, 0.5, (Title(key) + " ", 11, _dim, true), (u.Trim(), 11, _dim, false));
             string rest = string.Join("  ", items.Skip(1).Take(2).Select(m => { var (a, b) = Parts(m); return Mark(m) + a + b; }));
             foot = Math.Max(foot, Run((start + x - 2) / 2, top + h + 28, 0.5, (rest, 11, _fg, false)));
             x = Math.Max(x, start + foot) + 12;
@@ -484,7 +497,7 @@ sealed partial class OverlayView
                 x += w + 4;
             }
             string rest = string.Join("  ", items.Skip(1).Take(2).Select(m => { var (a, b) = Parts(m); return Mark(m) + a + b; }));
-            double foot = Run((start + x - 4) / 2, pad + h + 15, 0.5, (Metrics.Short(key) + " ", 11, _dim, true), (u.Trim(), 11, _dim, false));
+            double foot = Run((start + x - 4) / 2, pad + h + 15, 0.5, (Title(key) + " ", 11, _dim, true), (u.Trim(), 11, _dim, false));
             foot = Math.Max(foot, Run((start + x - 4) / 2, pad + h + 31, 0.5, (rest, 11, _fg, false)));
             x = Math.Max(x, start + foot) + 12;
         }
@@ -495,9 +508,11 @@ sealed partial class OverlayView
 
     Size Receipt(Groups groups)
     {
-        const double w = 216, pad = 16, row = 17, size = 12;
+        const double pad = 16, row = 17, size = 12;
         double y = 22;
         var lines = groups.SelectMany(g => g.Items).ToList();
+        double w = Math.Max(216, lines.Max(m => Text(Caption(m).ToUpperInvariant(), size, _fg, false).Width + Slot(m, size, true)) + pad * 2 + 30);
+        w = Math.Ceiling(w / 9) * 9; // a whole number of teeth along the torn edge
         double h = 62 + (lines.Count + groups.Count - 1) * row - (groups.Count - 1) * 9 + 76;
         // torn bottom edge
         var edge = new List<Point> { new(0, 0), new(w, 0), new(w, h - 6) };
@@ -541,7 +556,8 @@ sealed partial class OverlayView
 
     Size Metro(Groups groups)
     {
-        const double pad = 20, step = 84, top = 50, drop = 30;
+        const double pad = 20, top = 50, drop = 30;
+        double step = Math.Max(84, groups.Max(g => Text(Title(g.Key), 11, _fg, true).Width) + 16);
         // the line runs along the top, dives once at 45 degrees and carries on below, like a real map
         int turn = (groups.Count + 1) / 2;
         Point Stop(int i) => new(pad + 14 + i * step, i < turn ? top : top + drop);
@@ -558,7 +574,7 @@ sealed partial class OverlayView
             var (key, items) = groups[i];
             var p = Stop(i);
             _dc?.DrawEllipse(Of("#FFFFFF"), Stroke(_fg, 3), p, 8, 8);
-            Run(p.X, p.Y - 33, 0.5, (Metrics.Short(key), 11, _fg, true));
+            Run(p.X, p.Y - 33, 0.5, (Title(key), 11, _fg, true));
             Val(items[0], 15, p.X, p.Y - 18, 0.5, true);
             for (int k = 1; k < Math.Min(3, items.Count); k++) Val(items[k], 11, p.X, p.Y + 4 + k * 15, 0.5);
         }
@@ -568,16 +584,17 @@ sealed partial class OverlayView
 
     Size Blueprint(Groups groups)
     {
-        const double pad = 18, w = 290, row = 44;
+        const double pad = 18, row = 44;
+        double name = groups.Max(g => Text(Title(g.Key), 13, _fg, true).Width), w = 246 + Math.Max(44, name + 12);
         double h = pad + groups.Count * row + 30;
         Box(new(0, 0, w, h), _bg, 0);
         for (double x = 0; x <= w; x += 10) Line(x, 0, x, h, Fade(_fg, x % 50 == 0 ? (byte)44 : (byte)18));
         for (double yy = 0; yy <= h; yy += 10) Line(0, yy, w, yy, Fade(_fg, yy % 50 == 0 ? (byte)44 : (byte)18));
         _dc?.DrawRectangle(null, Stroke(_fg, 1.4, false), new(6, 6, w - 12, h - 12));
-        double y = pad + 6, left = pad + 44, right = w - pad;
+        double y = pad + 6, left = pad + Math.Max(44, name + 12), right = w - pad;
         foreach (var (key, items) in groups)
         {
-            Run(pad, y + 14, 0, (Metrics.Short(key), 13, _fg, true));
+            Run(pad, y + 14, 0, (Title(key), 13, _fg, true));
             var m = items.FirstOrDefault(m => Metrics.Fraction(m, _r) != null);
             double end = left + (right - left) * (m == null ? 1 : Math.Max(0.12, Metrics.Fraction(m, _r)!.Value));
             // a dimension line, as long as the value is high
@@ -599,15 +616,15 @@ sealed partial class OverlayView
     Size Note(Groups groups)
     {
         const double pad = 18, row = 27, fold = 22;
-        double lab = groups.Max(g => Text(Metrics.Short(g.Key), 14, _fg, true).Width) + 14;
+        double lab = groups.Max(g => Text(Title(g.Key), 14, _fg, true).Width) + 14;
         double w = Math.Max(170, pad * 2 + lab + groups.Max(g => g.Items.Take(3).Sum(m => Slot(m, 15) + 14))), h = pad + groups.Count * row + 18;
         Shape(_bg, null, true, new(0, 0), new(w, 0), new(w, h - fold), new(w - fold, h), new(0, h));
-        Shape(Fade(Of("#B99B2E"), (byte)Math.Min(200, _s.Opacity * 2)), null, true, new(w, h - fold), new(w - fold + 3, h - fold + 2), new(w - fold, h));
+        Shape(Fade(Of("#B99B2E"), (byte)Math.Min(200, (_mine.Opacity ?? _design.Opacity) * 2)), null, true, new(w, h - fold), new(w - fold + 3, h - fold + 2), new(w - fold, h));
         Box(new(w / 2 - 30, 0, 60, 9), Fade(Of("#FFFFFF"), 90), 0); // tape
         double y = pad + 10;
         foreach (var (key, items) in groups)
         {
-            Run(pad, y, 0, (Metrics.Short(key), 14, _fg, true));
+            Run(pad, y, 0, (Title(key), 14, _fg, true));
             double x = pad + lab;
             foreach (var m in items.Take(3))
             {
@@ -637,13 +654,13 @@ sealed partial class OverlayView
         int i = 0;
         foreach (var (key, items) in groups)
         {
-            string text = Metrics.Short(key) + "  " + string.Join("  ", items.Take(4).Select(m => { var (n, u) = Parts(m); return Mark(m) + n + u.Trim(); }));
-            string wide = Metrics.Short(key) + "  " + string.Join("  ", items.Take(4).Select(m => { var (n, u) = Metrics.Format(m, m.Wide, _s.Fahrenheit); return Mark(m) + n + u.Trim(); }));
+            string text = Title(key) + "  " + string.Join("  ", items.Take(4).Select(m => { var (n, u) = Parts(m); return Mark(m) + n + u.Trim(); }));
+            string wide = Title(key) + "  " + string.Join("  ", items.Take(4).Select(m => { var (n, u) = Metrics.Format(m, m.Wide, _s.Fahrenheit); return Mark(m) + n + u.Trim(); }));
             double tape = 16 + wide.Length * 11, x = i++ % 3 * 5; // stuck on by hand, never perfectly in line
             var plastic = ((SolidColorBrush)Group(key)).Color;
             bool hot = items.Any(m => _s.Heat(m, _r[m.Id]) == 2);
             if (hot) plastic = Parse("#D42A1E");
-            byte a = (byte)(_s.Opacity * 255 / 100);
+            byte a = (byte)((_mine.Opacity ?? _design.Opacity) * 255 / 100);
             Color dark = Color.FromArgb(a, (byte)(plastic.R * 0.52), (byte)(plastic.G * 0.52), (byte)(plastic.B * 0.52));
             Box(new(x, y, tape, 24), Frozen(dark), 1.5);
             Box(new(x, y + 2, tape, 5), Fade(Of("#FFFFFF"), (byte)(a / 9)), 0);
@@ -663,11 +680,11 @@ sealed partial class OverlayView
         double x = 0;
         foreach (var (key, items) in groups)
         {
-            double name = Text(Metrics.Short(key), 14, _fg, true).Width + 22, big = Slot(items[0], 23, true), side = items.Count > 1 ? items.Skip(1).Take(2).Max(m => Slot(m, 11)) + 10 : 0, body = big + side + 26;
+            double name = Text(Title(key), 14, _fg, true).Width + 22, big = Slot(items[0], 23, true), side = items.Count > 1 ? items.Skip(1).Take(2).Max(m => Slot(m, 11)) + 10 : 0, body = big + side + 26;
             void Slant(double l, double w, Brush b) => Shape(b, null, true, new(l + skew, 0), new(l + w + skew, 0), new(l + w, h), new(l, h));
-            Slant(x, name, _s.Accent.Length > 0 ? _accent : Group(key));
+            Slant(x, name, Group(key));
             Slant(x + name, body, _bg);
-            Run(x + name / 2 + skew / 2, h / 2, 0.5, (Metrics.Short(key), 14, Of("#10151C"), true));
+            Run(x + name / 2 + skew / 2, h / 2, 0.5, (Title(key), 14, Of("#10151C"), true));
             Val(items[0], 23, x + name + 15 + big, h / 2, 1, true);
             int k = 0;
             foreach (var m in items.Skip(1).Take(2)) Val(m, 11, x + name + body - 4, h / 2 + (items.Count == 2 ? 0 : k++ * 15 - 7), 1);
@@ -680,7 +697,7 @@ sealed partial class OverlayView
     static readonly Dictionary<char, string> Font35 = new()
     {
         ['A'] = "25755", ['B'] = "65656", ['C'] = "74447", ['D'] = "65556", ['E'] = "74647", ['F'] = "74644", ['G'] = "74557", ['H'] = "55755", ['I'] = "72227",
-        ['K'] = "55655", ['L'] = "44447", ['M'] = "57755", ['N'] = "65555", ['O'] = "75557", ['P'] = "75744", ['R'] = "65655", ['S'] = "74717", ['T'] = "72222",
+        ['K'] = "55655", ['L'] = "44447", ['M'] = "57755", ['J'] = "11157", ['N'] = "65555", ['Q'] = "75571", ['V'] = "55552", ['X'] = "55255", ['Y'] = "55222", ['O'] = "75557", ['P'] = "75744", ['R'] = "65655", ['S'] = "74717", ['T'] = "72222",
         ['U'] = "55557", ['W'] = "55775", ['Z'] = "71247", ['0'] = "75557", ['1'] = "26227", ['2'] = "71747", ['3'] = "71317", ['4'] = "55711", ['5'] = "74717",
         ['6'] = "74757", ['7'] = "71122", ['8'] = "75757", ['9'] = "75717", ['.'] = "00002", [':'] = "02020", ['%'] = "51245", ['/'] = "11244", ['-'] = "00700",
         ['–'] = "00700", ['°'] = "66000", ['↓'] = "22272", ['↑'] = "27222",
@@ -702,7 +719,7 @@ sealed partial class OverlayView
     Size Pixels(Groups groups)
     {
         const double p = 3, pad = 15, row = 27;
-        double lab = groups.Max(g => Metrics.Short(g.Key).Length) * p * 4 + 9, right = 0, y = pad;
+        double lab = groups.Max(g => Title(g.Key).Length) * p * 4 + 9, right = 0, y = pad;
         var ends = new List<double>();
         foreach (var (key, items) in groups)
         {
@@ -716,7 +733,7 @@ sealed partial class OverlayView
         foreach (var r in new Rect[] { new(6, 3, size.Width - 12, 3), new(6, size.Height - 6, size.Width - 12, 3), new(3, 6, 3, size.Height - 12), new(size.Width - 6, 6, 3, size.Height - 12) }) Box(r, white, 0);
         foreach (var (key, items) in groups)
         {
-            Pixel(Metrics.Short(key), pad, y, p, Group(key));
+            Pixel(Title(key), pad, y, p, Group(key));
             double x = pad + lab;
             foreach (var m in items.Take(3))
             {
@@ -762,7 +779,7 @@ sealed partial class OverlayView
             Box(new(bx, cy - 12, 48, 24), Of("#C0061008"), 0);
             _dc?.DrawRectangle(null, Stroke(_fg, 1.5, false), new(bx, cy - 12, 48, 24));
             Val(m, 17, bx + 24, cy, 0.5, true);
-            Run(ax, 8, 0.5, (Metrics.Short(m.Group), 11, _fg, true));
+            Run(ax, 8, 0.5, (Title(m.Group) is { Length: <= 5 } s ? s : Metrics.Short(m.Group), 11, _fg, true)); // no room for more beside the bracket
         }
         double y = tall / 2 - (rest.Count - 1) * 10.5;
         foreach (var m in rest)
@@ -790,6 +807,7 @@ sealed partial class OverlayView
         foreach (var (key, items) in groups)
         {
             string name = key switch { "cpu" => Lang.L("The processor", "İşlemci"), "gpu" => Lang.L("The graphics card", "Ekran kartı"), "disk" => Lang.L("The disk", "Disk"), _ => Metrics.GroupName(key) };
+            if (_s.DeviceNames || _s.Names.ContainsKey(key)) name = Title(key);
             var temp = items.FirstOrDefault(m => m.Kind == Kind.Temp);
             var rest = items.Where(m => m != temp).ToList();
             if (temp != null && _r[temp.Id] is float t)
@@ -814,9 +832,44 @@ sealed partial class OverlayView
 
     // ---------- clean ----------
 
+    /// The look every PC gamer knows from benchmark videos: colored names, big digits, small raised units.
+    Size Classic(Groups groups)
+    {
+        const double size = 21, row = 27, pad = 8;
+        var rows = new List<(string Key, string Label, Metric Main, Metric? Side)>();
+        foreach (var (key, items) in groups)
+        {
+            var side = Load(items) is { } l && l != items[0] ? l : null;
+            rows.Add((key, Mark(items[0]).Length > 0 ? Caption(items[0]) : Title(key), items[0], side)); // "NET ↓" when the name alone is not enough
+            foreach (var m in items.Skip(1).Where(m => m != side)) rows.Add((key, Caption(m), m, null));
+        }
+        double Digits(Metric m) => Text(Metrics.Format(m, m.Wide, _s.Fahrenheit).Num, size, _fg, true).Width;
+        double Unit(Metric m) => Text(Parts(m).Unit.Trim(), 11, _fg, true).Width;
+        double name = rows.Max(r => Text(r.Label, size, _fg, true).Width), x1 = pad + name + 26 + rows.Max(r => Digits(r.Main)), w = x1 + 5 + rows.Max(r => Unit(r.Main));
+        var sides = rows.Where(r => r.Side != null).Select(r => r.Side!).ToList();
+        double x2 = sides.Count == 0 ? 0 : w + 22 + sides.Max(Digits);
+        if (sides.Count > 0) w = x2 + 5 + sides.Max(Unit);
+        double y = pad - 2;
+        void Number(Metric m, double x, double cy)
+        {
+            var ink = m.Group == "fps" && _mine.Text.Length == 0 && ValueColor(m) == _fg ? Brushes.White : ValueColor(m);
+            var (n, u) = Parts(m);
+            Run(x, cy, 1, (n, size, ink, true));
+            Run(x + 5, cy - 5, 0, (m.Id == "fps" ? "FPS" : u.Trim(), 11, ink, true));
+        }
+        foreach (var (key, label, main, side) in rows)
+        {
+            Run(pad, y + row / 2, 0, (label, size, Group(key), true));
+            Number(main, x1, y + row / 2);
+            if (side != null) Number(side, x2, y + row / 2);
+            y += row;
+        }
+        return new(Math.Max(w, x1 + 5 + Text("FPS", 11, _fg, true).Width) + pad, y + pad - 2);
+    }
+
     Size Dock(Groups groups)
     {
-        double w = Math.Max(76, groups.Max(g => Math.Max(Slot(g.Items[0], 19, true), g.Items.Skip(1).Take(2).Select(m => Slot(m, 11)).DefaultIfEmpty(0).Max())) + 24), y = 14;
+        double w = Math.Max(76, groups.Max(g => Math.Max(Math.Max(Text(Title(g.Key), 11, _dim, true).Width, Slot(g.Items[0], 19, true)), g.Items.Skip(1).Take(2).Select(m => Slot(m, 11)).DefaultIfEmpty(0).Max())) + 24), y = 14;
         for (int i = 0; i < groups.Count; i++)
         {
             var (key, items) = groups[i];
@@ -847,8 +900,8 @@ sealed partial class OverlayView
             else { _dc?.DrawEllipse(Group(key), null, new(x + 5, h / 2), 3.5, 3.5); x += 16; }
             double a = Val(m, 15, x, h / 2 - 6, 0, true);
             string second = items.Count > 1 ? $"{Mark(items[1])}{Parts(items[1]).Num}{Parts(items[1]).Unit}" : "";
-            Run(x, h / 2 + 10, 0, (Metrics.Short(key) + (second.Length > 0 ? " " : ""), 10, _dim, true), (second, 10, _dim, false));
-            x += Math.Max(Slot(m, 15, true), Text(Metrics.Short(key) + " " + second, 10, _dim, true).Width) + 14;
+            Run(x, h / 2 + 10, 0, (Title(key) + (second.Length > 0 ? " " : ""), 10, _dim, true), (second, 10, _dim, false));
+            x += Math.Max(Slot(m, 15, true), Text(Title(key) + " " + second, 10, _dim, true).Width) + 14;
         }
         return new(x + 2, h);
     }

@@ -82,6 +82,34 @@
     </Setter>
   </Style>
 
+  <!-- tabs inside a page -->
+  <Style x:Key="Tab" TargetType="RadioButton">
+    <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+    <Setter Property="FontSize" Value="15"/>
+    <Setter Property="Margin" Value="0,0,26,0"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="RadioButton">
+          <Grid Background="Transparent">
+            <ContentPresenter Margin="0,7,0,10"/>
+            <Rectangle x:Name="Bar" Height="3" RadiusX="1.5" RadiusY="1.5" VerticalAlignment="Bottom"
+                       Fill="{DynamicResource AccentFillColorDefaultBrush}" Visibility="Hidden"/>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+            </Trigger>
+            <Trigger Property="IsChecked" Value="True">
+              <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+              <Setter Property="FontWeight" Value="SemiBold"/>
+              <Setter TargetName="Bar" Property="Visibility" Value="Visible"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
   <!-- overlay design tile -->
   <Style x:Key="DesignItem" TargetType="ListBoxItem">
     <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>

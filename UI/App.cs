@@ -135,7 +135,36 @@ sealed class App : Application
         if (groups.Contains("fps")) Hub.Fps.Start(); else Hub.Fps.Stop();
     }
 
-    public void ApplyTheme() => ThemeMode = Settings.AppTheme switch { "Light" => ThemeMode.Light, "Dark" => ThemeMode.Dark, _ => ThemeMode.System };
+    public void ApplyTheme()
+    {
+        ThemeMode = Settings.AppTheme switch { "Light" => ThemeMode.Light, "Dark" => ThemeMode.Dark, _ => ThemeMode.System };
+        foreach (var key in _painted) Resources.Remove(key);
+        _painted.Clear();
+        if (Settings.WindowsAccent) return;
+
+        // the orange of the instruments instead of the Windows accent; resources set here win over the ones in the theme
+        void Paint(object key, string color, double opacity = 1)
+        {
+            Resources[key] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(color)) { Opacity = opacity };
+            _painted.Add(key);
+        }
+        var accents = new[]
+        {
+            SystemColors.AccentColor, SystemColors.AccentColorLight1, SystemColors.AccentColorLight2, SystemColors.AccentColorLight3,
+            SystemColors.AccentColorDark1, SystemColors.AccentColorDark2, SystemColors.AccentColorDark3,
+        };
+        void Walk(ResourceDictionary d)
+        {
+            foreach (var key in d.Keys)
+                if (d[key] is SolidColorBrush b && accents.Contains(b.Color)) Paint(key, "#FF7F45", b.Opacity);
+            foreach (var m in d.MergedDictionaries) Walk(m);
+        }
+        foreach (var d in Resources.MergedDictionaries) Walk(d);
+        foreach (var key in new[] { "TextOnAccentFillColorPrimaryBrush", "ToggleButtonForegroundChecked", "ToggleButtonForegroundCheckedPointerOver", "ToggleButtonForegroundCheckedPressed", "AccentButtonForeground", "AccentButtonForegroundPointerOver", "AccentButtonForegroundPressed" })
+            Paint(key, "#1E0E06");
+    }
+
+    readonly List<object> _painted = [];
 
     public void ToggleOverlay() { Settings.Shown = !Settings.Shown; Changed(); _window?.Sync(); }
     void NextDesign() { Settings.Design = OverlayView.Order[(Array.IndexOf(OverlayView.Order, Settings.Design) + 1) % OverlayView.Order.Length]; Changed(); _window?.Sync(); }

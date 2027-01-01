@@ -1,8 +1,23 @@
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 
 namespace ShowMyTemps;
+
+/// What the user changed about one design. Empty or null means: as the design was drawn.
+class Look
+{
+    public string Back { get; set; } = "";
+    public string Text { get; set; } = "";
+    public string Accent { get; set; } = "";   // also "windows"
+    public string Font { get; set; } = "";
+    public Dictionary<string, string> Parts { get; set; } = []; // color per group: cpu, gpu...
+    public int? Opacity { get; set; }
+    public int? Radius { get; set; }
+    public bool? Outline { get; set; }
+    public bool HeatColors { get; set; }
+}
 
 class Settings
 {
@@ -18,13 +33,9 @@ class Settings
     public bool Shown { get; set; } = true;
     public bool FullscreenOnly { get; set; }
     public int Design { get; set; }
-    public bool LightOverlay { get; set; }
-    public string Accent { get; set; } = "";   // "" = the design's own, "windows" = system accent, or a hex color
+    public Dictionary<int, Look> Looks { get; set; } = [];
     public bool Smooth { get; set; } = true;
-    public bool HeatColors { get; set; }
-    public int Opacity { get; set; } = 85;
     public int Scale { get; set; } = 100;
-    public int Radius { get; set; } = 8;
 
     // overlay position: distance in pixels from the chosen edges of a monitor, so it stays put when its size changes
     public string Monitor { get; set; } = "";
@@ -34,7 +45,11 @@ class Settings
     public int OffsetY { get; set; } = 12;
 
     public HashSet<string> Items { get; set; } = ["fps", "cpu.temp", "cpu.load", "gpu.temp", "gpu.load", "ram.load", "disk.temp"];
+    public List<string> Order { get; set; } = [];                // metric ids; decides the order of groups and of the values in them
+    public Dictionary<string, string> Names { get; set; } = [];  // the user's own label per group
+    public bool DeviceNames { get; set; }                        // "RTX 5070" instead of "GPU"
 
+    public bool WindowsAccent { get; set; }
     public bool Alerts { get; set; } = true;
     public Dictionary<string, int[]> Limits { get; set; } = new() { ["cpu"] = [80, 90], ["gpu"] = [78, 87], ["disk"] = [60, 70] };
 
@@ -44,6 +59,13 @@ class Settings
 
     public static string Dir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ShowMyTemps");
     static string FilePath => Path.Combine(Dir, "settings-v2.json");
+
+    public Look LookOf(int design) => Looks.TryGetValue(design, out var l) ? l : new();
+    /// The current design's look, created on the first change.
+    [JsonIgnore] public Look Look => Looks.TryGetValue(Design, out var l) ? l : Looks[Design] = new();
+
+    /// Groups in display order, each with all of its metrics in display order.
+    public IEnumerable<IGrouping<string, Metric>> Ordered() => Order.Select(id => Metrics.All.First(m => m.Id == id)).GroupBy(m => m.Group);
 
     /// 0 normal, 1 warm, 2 hot.
     public int Heat(Metric m, float? v)
@@ -57,16 +79,35 @@ class Settings
     {
         try
         {
-            if (File.Exists(FilePath)) return (JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new()).Fix();
+            if (File.Exists(FilePath)) return Parse(File.ReadAllText(FilePath));
         }
         catch
         {
             // unreadable file: keep it for inspection, start clean
             try { File.Move(FilePath, FilePath + ".bad", true); } catch { }
-            return new();
+            return new Settings().Fix();
         }
         try { return ImportV1(File.ReadAllText(Path.Combine(Dir, "settings.json"))); }
-        catch { return new(); } // no v1, or unreadable
+        catch { return new Settings().Fix(); } // no v1, or unreadable
+    }
+
+    public static Settings Parse(string json)
+    {
+        var s = JsonSerializer.Deserialize<Settings>(json) ?? new();
+        // up to 2.1 there was one look for all designs: give it to the design that was in use
+        if (JsonNode.Parse(json) is JsonObject o && o["Opacity"] is JsonValue opacity && s.Looks is not { Count: > 0 })
+        {
+            bool light = (bool?)o["LightOverlay"] == true;
+            s.Looks = new()
+            {
+                [s.Design] = new()
+                {
+                    Opacity = (int)opacity, Radius = (int?)o["Radius"], HeatColors = (bool?)o["HeatColors"] == true, Accent = (string?)o["Accent"] ?? "",
+                    Back = light ? "#F6F6F6" : "", Text = light ? "#1B1B1B" : "",
+                },
+            };
+        }
+        return s.Fix();
     }
 
     public static Settings ImportV1(string json)
@@ -82,7 +123,7 @@ class Settings
         s.FullscreenOnly = Get("Visibility", 0) == 1;
         s.Scale = Get("Scale", s.Scale);
         s.Alerts = Get("Alerts", true);
-        s.HeatColors = Get("Accent", "") == "heat";
+        if (Get("Accent", "") == "heat") s.Look.HeatColors = true;
         s.Limits = new()
         {
             ["cpu"] = [Get("CpuWarn", 80), Get("CpuHot", 90)],
@@ -103,10 +144,22 @@ class Settings
         if (AppTheme is not ("Light" or "Dark")) AppTheme = "System";
         IntervalMs = Math.Clamp(IntervalMs, 250, 5000);
         Design = Math.Clamp(Design, 0, OverlayView.Designs.Length - 1);
-        Opacity = Math.Clamp(Opacity, 0, 100);
         Scale = Math.Clamp(Scale, 60, 250);
-        Radius = Math.Clamp(Radius, 0, 20);
-        Accent ??= "";
+        Looks ??= [];
+        foreach (var l in Looks.Values.Where(l => l != null))
+        {
+            (l.Back, l.Text, l.Accent, l.Font, l.Parts) = (l.Back ?? "", l.Text ?? "", l.Accent ?? "", l.Font ?? "", l.Parts ?? []);
+            (l.Opacity, l.Radius) = (l.Opacity is int a ? Math.Clamp(a, 0, 100) : null, l.Radius is int b ? Math.Clamp(b, 0, 40) : null);
+        }
+        foreach (var k in Looks.Where(p => p.Value == null).Select(p => p.Key).ToList()) Looks.Remove(k);
+        Names ??= [];
+        Order = [.. (Order ?? []).Where(id => Metrics.All.Any(m => m.Id == id)).Distinct()];
+        // new metrics join the rest of their group
+        foreach (var m in Metrics.All.Where(m => !Order.Contains(m.Id)))
+        {
+            int last = Order.FindLastIndex(id => Metrics.All.First(x => x.Id == id).Group == m.Group);
+            Order.Insert(last < 0 ? Order.Count : last + 1, m.Id);
+        }
         Monitor ??= "";
         Items = [.. (Items ?? d.Items).Where(id => Metrics.All.Any(m => m.Id == id))];
         Limits ??= d.Limits;

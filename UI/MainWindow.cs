@@ -14,15 +14,15 @@ using static ShowMyTemps.Lang;
 namespace ShowMyTemps;
 
 /// Windows 11 settings-style window: menu on the left, cards on the right. Look and colors come from WPF's Fluent theme.
-sealed class MainWindow : Window
+sealed partial class MainWindow : Window
 {
     readonly App _app;
     public readonly ListBox Nav = new() { Background = Brushes.Transparent, BorderThickness = new(0), Margin = new(8, 12, 4, 8) };
     readonly Border _footer = new() { Margin = new(22, 0, 12, 14) };
     readonly ContentControl _page = new() { Focusable = false };
     Action? _onReading;                  // refreshes the open page with new values
-    readonly List<Action> _sync = [];    // pulls settings changed elsewhere (hotkey, tray) back into the controls
-    bool _syncing;
+    Action? _onChanged;                  // redraws the preview after a setting changed
+    Action? _reopen;                     // shows the open tab again after the design changed elsewhere (hotkey, tray)
     CheckBox? _toggle;
 
     Settings S => _app.Settings;
@@ -32,7 +32,7 @@ sealed class MainWindow : Window
         _app = app;
         Title = "ShowMyTemps";
         Icon = BitmapFrame.Create(typeof(App).Assembly.GetManifestResourceStream("app.ico")!);
-        (Width, Height, MinWidth, MinHeight) = (1040, 720, 720, 480);
+        (Width, Height, MinWidth, MinHeight) = (1120, 800, 760, 560);
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
 
         var root = new Grid();
@@ -64,7 +64,7 @@ sealed class MainWindow : Window
         Nav.Items.Clear();
         foreach (var (icon, name) in new[]
         {
-            ("\uE80F", L("Overview", "Genel bakış")), ("\uE7F4", "Overlay"), ("\uE9D5", L("Values", "Değerler")),
+            ("\uE80F", L("Overview", "Genel bakış")), ("\uE7F4", "Overlay"),
             ("\uE9D9", L("All sensors", "Tüm sensörler")), ("\uE713", L("Settings", "Ayarlar")),
         })
         {
@@ -80,7 +80,7 @@ sealed class MainWindow : Window
         var foot = new DockPanel();
         _toggle = new CheckBox { Style = (Style)_app.FindResource("Switch"), IsChecked = S.Shown };
         AutomationProperties.SetName(_toggle, L("Show overlay", "Overlay'i göster"));
-        _toggle.Click += (_, _) => { S.Shown = _toggle.IsChecked == true; _app.Changed(); Sync(); };
+        _toggle.Click += (_, _) => { S.Shown = _toggle.IsChecked == true; Changed(); };
         DockPanel.SetDock(_toggle, Dock.Right);
         foot.Children.Add(_toggle);
         var words = Words("Overlay");
@@ -91,21 +91,25 @@ sealed class MainWindow : Window
 
     void OpenPage(int i)
     {
-        _sync.Clear();
-        _onReading = null;
-        _app.Hub.Everything = i == 3;
+        _onReading = _onChanged = _reopen = null;
+        _app.Hub.Everything = i == 2;
         _app.Overlay.Movable = false;
-        _page.Content = i switch { 0 => Overview(), 1 => OverlayPage(), 2 => ValuesPage(), 3 => SensorsPage(), _ => SettingsPage() };
+        _page.Content = i switch { 0 => Overview(), 1 => OverlayPage(), 2 => SensorsPage(), _ => SettingsPage() };
         _onReading?.Invoke();
         _app.Hub.Poke();
     }
 
+    /// Settings were changed from outside the window.
     public void Sync()
     {
-        _syncing = true;
-        foreach (var a in _sync) a();
         if (_toggle != null) _toggle.IsChecked = S.Shown;
-        _syncing = false;
+        _reopen?.Invoke();
+    }
+
+    void Changed()
+    {
+        _app.Changed();
+        _onChanged?.Invoke();
     }
 
     // ================= building blocks =================
@@ -167,18 +171,16 @@ sealed class MainWindow : Window
     void Switch(Panel p, string? icon, string title, string? about, Func<bool> get, Action<bool> set)
     {
         var c = new CheckBox { Style = (Style)_app.FindResource("Switch"), IsChecked = get() };
-        void On(object _, RoutedEventArgs __) { if (_syncing) return; set(c.IsChecked == true); _app.Changed(); }
+        void On(object _, RoutedEventArgs __) { set(c.IsChecked == true); Changed(); }
         c.Checked += On;
         c.Unchecked += On;
-        _sync.Add(() => c.IsChecked = get());
         Row(p, icon, title, about, c);
     }
 
     void Choice(Panel p, string? icon, string title, string? about, string[] items, Func<int> get, Action<int> set)
     {
         var c = new ComboBox { ItemsSource = items, SelectedIndex = get(), MinWidth = 150 };
-        c.SelectionChanged += (_, _) => { if (_syncing || c.SelectedIndex < 0) return; set(c.SelectedIndex); _app.Changed(); };
-        _sync.Add(() => c.SelectedIndex = get());
+        c.SelectionChanged += (_, _) => { if (c.SelectedIndex < 0) return; set(c.SelectedIndex); Changed(); };
         Row(p, icon, title, about, c);
     }
 
@@ -189,7 +191,7 @@ sealed class MainWindow : Window
         (label.Width, label.TextAlignment, label.VerticalAlignment) = (52, TextAlignment.Right, VerticalAlignment.Center);
         var s = new Slider { Minimum = min, Maximum = max, TickFrequency = step, IsSnapToTickEnabled = true, SmallChange = step, LargeChange = step * 2, Value = get(), Width = 190, VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetName(s, title);
-        s.ValueChanged += (_, e) => { set((int)e.NewValue); label.Text = (int)e.NewValue + unit; _app.Changed(); };
+        s.ValueChanged += (_, e) => { set((int)e.NewValue); label.Text = (int)e.NewValue + unit; Changed(); };
         box.Children.Add(s);
         box.Children.Add(label);
         Row(p, icon, title, null, box);
@@ -202,33 +204,12 @@ sealed class MainWindow : Window
         return b;
     }
 
-    /// The user's own wallpaper, a little darker, so the preview shows what the overlay will look like for real.
-    public static Brush Desktop(string? path)
-    {
-        try
-        {
-            if (path is { Length: > 0 } && System.IO.File.Exists(path))
-            {
-                var img = new BitmapImage();
-                img.BeginInit();
-                (img.UriSource, img.DecodePixelWidth, img.CacheOption) = (new Uri(path), 1000, BitmapCacheOption.OnLoad);
-                img.EndInit();
-                var d = new DrawingGroup { ClipGeometry = new RectangleGeometry(new(0, 0, img.Width, img.Height)) };
-                d.Children.Add(new ImageDrawing(img, new(0, 0, img.Width, img.Height)));
-                d.Children.Add(new GeometryDrawing(new SolidColorBrush(Color.FromArgb(70, 0, 0, 0)), null, new RectangleGeometry(new(0, 0, img.Width, img.Height))));
-                return new DrawingBrush(d) { Stretch = Stretch.UniformToFill };
-            }
-        }
-        catch (Exception e) when (e is System.IO.IOException or NotSupportedException or UnauthorizedAccessException or System.Security.SecurityException or ArgumentException or System.Runtime.InteropServices.COMException) { }
-        return Plate;
-    }
-
     static readonly Brush Plate = new SolidColorBrush(Color.FromRgb(0x5A, 0x60, 0x66));
 
     (StackPanel Tile, OverlayView View) Tile(int design)
     {
         var v = new OverlayView();
-        var tile = new StackPanel { Width = 164 };
+        var tile = new StackPanel { Width = 184 };
         tile.Children.Add(new Border { Height = 112, CornerRadius = new(4), Padding = new(9), Background = Plate, Child = new Viewbox { StretchDirection = StretchDirection.DownOnly, Child = v } });
         var name = Words(OverlayView.Designs[design].Name, 12);
         name.Margin = new(2, 6, 0, 0);
@@ -238,8 +219,8 @@ sealed class MainWindow : Window
         return (tile, v);
     }
 
-    /// Thumbnails all show the same few values, so the designs are what differs.
-    void Thumb(OverlayView v, int design) => v.Show(new Settings { LightOverlay = S.LightOverlay, Accent = S.Accent, HeatColors = S.HeatColors, Opacity = Math.Max(60, S.Opacity), Radius = S.Radius, Items = ["fps", "cpu.temp", "cpu.load", "gpu.temp", "gpu.load"] }, OverlayView.Sample, OverlayView.SampleHistory, design);
+    /// Thumbnails all show the same few values in the user's own colors, so the designs are what differs.
+    void Thumb(OverlayView v, int design) => v.Show(new Settings { Looks = S.Looks, Names = S.Names, Items = ["fps", "cpu.temp", "cpu.load", "gpu.temp", "gpu.load"] }, OverlayView.Sample, OverlayView.SampleHistory, design);
 
     /// A small screen with a button in every corner.
     Border CornerPicker()
@@ -259,7 +240,7 @@ sealed class MainWindow : Window
                 HorizontalAlignment = right ? HorizontalAlignment.Right : HorizontalAlignment.Left, VerticalAlignment = bottom ? VerticalAlignment.Bottom : VerticalAlignment.Top,
             };
             AutomationProperties.SetName(b, name);
-            b.Click += (_, _) => { (S.AnchorRight, S.AnchorBottom, S.OffsetX, S.OffsetY) = (right, bottom, 12, 12); _app.Changed(); _app.Overlay.Place(); Mark(); };
+            b.Click += (_, _) => { (S.AnchorRight, S.AnchorBottom, S.OffsetX, S.OffsetY) = (right, bottom, 12, 12); Changed(); _app.Overlay.Place(); Mark(); };
             all.Add((b, right, bottom));
             g.Children.Add(b);
         }
@@ -272,7 +253,7 @@ sealed class MainWindow : Window
     /// First start only: the three things worth choosing before anything else. Every choice shows on the real overlay at once.
     ScrollViewer Welcome(Action done)
     {
-        var body = new StackPanel { Margin = new(40, 30, 40, 30), MaxWidth = 800 };
+        var body = new StackPanel { Margin = new(40, 30, 40, 30), MaxWidth = 840 };
         var view = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false };
         void Fill()
         {
@@ -297,7 +278,7 @@ sealed class MainWindow : Window
             body.Children.Add(langs);
 
             Ask(L("Which one is you?", "Hangisi sana göre?"));
-            int[] picks = [9, 0, 7, 10, 12, 26, 17, 24];
+            int[] picks = [30, 9, 0, 10, 12, 26, 17, 24];
             var list = new ListBox { Background = Brushes.Transparent, BorderThickness = new(0), Padding = new(0), ItemContainerStyle = (Style)_app.FindResource("DesignItem") };
             list.ItemsPanel = new ItemsPanelTemplate(new FrameworkElementFactory(typeof(WrapPanel)));
             ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
@@ -398,122 +379,6 @@ sealed class MainWindow : Window
         return view;
     }
 
-    ScrollViewer OverlayPage()
-    {
-        var (view, body) = Page("Overlay");
-        var preview = new OverlayView { HorizontalAlignment = HorizontalAlignment.Center };
-        var stage = new Border { CornerRadius = new(6), Padding = new(16), Height = 270, Margin = new(0, 0, 0, 14), Background = Desktop(Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Control Panel\Desktop", "WallPaper", null) as string), Child = new Viewbox { StretchDirection = StretchDirection.DownOnly, Child = preview } };
-        body.Children.Add(stage);
-
-        var list = new ListBox { Background = Brushes.Transparent, BorderThickness = new(0), Padding = new(0), ItemContainerStyle = (Style)_app.FindResource("DesignItem") };
-        list.ItemsPanel = new ItemsPanelTemplate(new FrameworkElementFactory(typeof(WrapPanel)));
-        ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
-        // the page scrolls, not the list
-        list.PreviewMouseWheel += (_, e) => { e.Handled = true; view.ScrollToVerticalOffset(view.VerticalOffset - e.Delta); };
-        var thumbs = new List<OverlayView>();
-        var order = OverlayView.Order;
-        foreach (int design in order)
-        {
-            var (tile, v) = Tile(design);
-            thumbs.Add(v);
-            list.Items.Add(new ListBoxItem { Content = tile });
-        }
-
-        var filter = new DockPanel { Margin = new(0, 0, 8, 10) };
-        var shuffle = Button(L("Surprise me", "Rastgele seç"), () =>
-        {
-            var others = Enumerable.Range(0, list.Items.Count).Where(i => i != list.SelectedIndex && ((ListBoxItem)list.Items[i]).Visibility == Visibility.Visible).ToArray();
-            if (others.Length > 0) list.SelectedIndex = others[Random.Shared.Next(others.Length)];
-        });
-        DockPanel.SetDock(shuffle, Dock.Right);
-        filter.Children.Add(shuffle);
-        var families = new StackPanel { Orientation = Orientation.Horizontal };
-        foreach (var (key, name) in OverlayView.Families)
-        {
-            var b = new RadioButton { Content = name, GroupName = "family", IsChecked = key == "", Style = (Style)_app.FindResource(typeof(System.Windows.Controls.Primitives.ToggleButton)), Margin = new(0, 0, 6, 0) };
-            b.Checked += (_, _) => { for (int i = 0; i < list.Items.Count; i++) ((ListBoxItem)list.Items[i]).Visibility = key == "" || OverlayView.Designs[order[i]].Family == key ? Visibility.Visible : Visibility.Collapsed; };
-            families.Children.Add(b);
-        }
-        filter.Children.Add(families);
-        body.Children.Add(filter);
-        list.SelectedIndex = Array.IndexOf(order, S.Design);
-        list.SelectionChanged += (_, _) => { if (_syncing || list.SelectedIndex < 0) return; S.Design = order[list.SelectedIndex]; _app.Changed(); Draw(); };
-        _sync.Add(() => { list.SelectedIndex = Array.IndexOf(order, S.Design); Draw(); });
-        body.Children.Add(list);
-
-        void Draw()
-        {
-            bool live = _app.Last.Values.Count > 0;
-            // no game is in front while this window is, so FPS would always be missing from the preview
-            var r = live ? new Reading { Values = new(_app.Last.Values), CpuName = _app.Last.CpuName, GpuName = _app.Last.GpuName, VramTotal = _app.Last.VramTotal, RamTotal = _app.Last.RamTotal } : OverlayView.Sample;
-            if (live) foreach (var id in new[] { "fps", "fps.low", "frametime" }) r.Values.TryAdd(id, OverlayView.Sample[id]!.Value);
-            preview.Show(S, r, live ? _app.History : OverlayView.SampleHistory, glide: S.Smooth);
-        }
-        void Restyle()
-        {
-            for (int i = 0; i < thumbs.Count; i++) Thumb(thumbs[i], order[i]);
-            Draw();
-        }
-        Restyle();
-        _onReading = Draw;
-
-        Section(body, L("Visibility", "Görünürlük"));
-        Switch(body, "\uE7B3", L("Show overlay", "Overlay'i göster"), null, () => S.Shown, v => S.Shown = v);
-        Switch(body, "\uE740", L("Only over fullscreen apps", "Sadece tam ekran uygulamalarda"), null, () => S.FullscreenOnly, v => S.FullscreenOnly = v);
-
-        Section(body, L("Look", "Görünüm"));
-        Choice(body, "\uE793", L("Background", "Arka plan"), L("For the designs under Clean", "Sade bölümündeki tasarımlar için"), [L("Dark", "Koyu"), L("Light", "Açık")], () => S.LightOverlay ? 1 : 0, v => { S.LightOverlay = v == 1; Restyle(); });
-        string[] colors = ["", "windows", "#4FA8E8", "#9B7BE0", "#E87FA8", "#F0584A", "#FF9A3D", "#F2C14E", "#6CC070", "#E6E6E6"];
-        Choice(body, "\uE790", L("Accent color", "Vurgu rengi"), null,
-            [L("The design's own", "Tasarımın kendi rengi"), L("Windows color", "Windows rengi"), L("Blue", "Mavi"), L("Purple", "Mor"), L("Pink", "Pembe"), L("Red", "Kırmızı"), L("Orange", "Turuncu"), L("Yellow", "Sarı"), L("Green", "Yeşil"), L("White", "Beyaz")],
-            () => Math.Max(0, Array.IndexOf(colors, S.Accent)), v => { S.Accent = colors[v]; Restyle(); });
-        Switch(body, "\uE9CA", L("Color bars by value", "Çubukları değere göre renklendir"), L("Green when low, red when high", "Düşükken yeşil, yüksekken kırmızı"), () => S.HeatColors, v => { S.HeatColors = v; Restyle(); });
-        Range(body, "\uE8A3", L("Size", "Boyut"), 60, 250, 5, "%", () => S.Scale, v => S.Scale = v);
-        Range(body, "\uE7F8", L("Background opacity", "Arka plan opaklığı"), 0, 100, 5, "%", () => S.Opacity, v => { S.Opacity = v; Restyle(); });
-        Range(body, "\uE746", L("Corner radius", "Köşe yuvarlaklığı"), 0, 20, 1, " px", () => S.Radius, v => { S.Radius = v; Restyle(); });
-
-        Switch(body, "\uE916", L("Let numbers and needles glide", "Sayılar ve ibreler kayarak değişsin"), L("Pauses by itself during fullscreen games", "Tam ekran oyunlarda kendiliğinden durur"), () => S.Smooth, v => S.Smooth = v);
-
-        Section(body, L("Position", "Konum"));
-        Row(body, "\uE8B9", L("Corner", "Köşe"), null, CornerPicker());
-        var screens = System.Windows.Forms.Screen.AllScreens;
-        if (screens.Length > 1)
-            Choice(body, "\uE7F4", L("Monitor", "Ekran"), null, [.. screens.Select((x, i) => $"{i + 1} ({x.Bounds.Width} × {x.Bounds.Height})")],
-                () => Math.Max(0, Array.FindIndex(screens, x => S.Monitor == "" ? x.Primary : x.DeviceName == S.Monitor)), v => { S.Monitor = screens[v].DeviceName; _app.Overlay.Place(); });
-        var drag = new CheckBox { Style = (Style)_app.FindResource("Switch") };
-        drag.Checked += (_, _) => { _app.Overlay.Movable = true; _app.Overlay.Refresh(); };
-        drag.Unchecked += (_, _) => { _app.Overlay.Movable = false; _app.Overlay.Refresh(); };
-        Row(body, "\uE7C2", L("Drag with the mouse", "Fareyle sürükle"), L("Turns off when you leave this page", "Bu sayfadan çıkınca kapanır"), drag);
-        return view;
-    }
-
-    ScrollViewer ValuesPage()
-    {
-        var (view, body) = Page(L("Values", "Değerler"));
-        body.Children.Add(Words(L("Choose what the overlay shows. The first value of each group is drawn largest.", "Overlay'de ne görüneceğini seç. Her grubun ilk değeri en büyük çizilir."), 14, dim: true));
-        var live = new List<(Metric M, TextBlock T)>();
-        foreach (var group in Metrics.Groups)
-        {
-            Section(body, Metrics.GroupName(group));
-            foreach (var m in Metrics.All.Where(m => m.Group == group))
-            {
-                Switch(body, null, m.Name, "–", () => S.Items.Contains(m.Id), on => { if (on) S.Items.Add(m.Id); else S.Items.Remove(m.Id); });
-                var texts = (StackPanel)((Grid)((Border)body.Children[^1]).Child).Children[0];
-                live.Add((m, (TextBlock)texts.Children[1]));
-            }
-            if (group != "fps") continue;
-            var note = Words(_app.Hub.Fps.Error is { } err ? L("FPS cannot be measured: ", "FPS ölçülemiyor: ") + err
-                : L("Works with DirectX 9–12 games. Vulkan and OpenGL games show no FPS.", "DirectX 9–12 oyunlarında çalışır. Vulkan ve OpenGL oyunlarında FPS görünmez."), 12, dim: true);
-            note.Margin = new(1, 4, 0, 0);
-            body.Children.Add(note);
-        }
-        _onReading = () =>
-        {
-            foreach (var (m, t) in live) { var (n, u) = Metrics.Format(m, _app.Last[m.Id], S.Fahrenheit); t.Text = n + u; }
-        };
-        return view;
-    }
-
     Grid SensorsPage()
     {
         var g = new Grid { Margin = new(28, 20, 28, 20) };
@@ -525,12 +390,16 @@ sealed class MainWindow : Window
         AutomationProperties.SetName(search, L("Search", "Ara"));
         Grid.SetRow(search, 1);
         g.Children.Add(search);
+        var hint = Words(L("Search", "Ara"), 14, dim: true);
+        (hint.Margin, hint.VerticalAlignment, hint.IsHitTestVisible) = (new(11, 4, 0, 0), VerticalAlignment.Center, false);
+        Grid.SetRow(hint, 1);
+        g.Children.Add(hint);
 
         var rows = new ObservableCollection<SensorVm>();
         var shown = CollectionViewSource.GetDefaultView(rows);
         shown.GroupDescriptions.Add(new PropertyGroupDescription(nameof(SensorVm.Hardware)));
         shown.Filter = o => search.Text.Length == 0 || ((SensorVm)o).Key.Contains(search.Text, StringComparison.CurrentCultureIgnoreCase);
-        search.TextChanged += (_, _) => shown.Refresh();
+        search.TextChanged += (_, _) => { shown.Refresh(); hint.Visibility = search.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; };
 
         var columns = new GridView();
         foreach (var (title, path, width) in new[] { (L("Sensor", "Sensör"), nameof(SensorVm.Name), 260), (L("Type", "Tür"), nameof(SensorVm.Type), 110), (L("Value", "Değer"), nameof(SensorVm.Value), 90), (L("Lowest", "En düşük"), nameof(SensorVm.Min), 90), (L("Highest", "En yüksek"), nameof(SensorVm.Max), 90) })
@@ -567,6 +436,7 @@ sealed class MainWindow : Window
         Choice(body, "\uF2B7", L("Language", "Dil"), null, ["English", "Türkçe"], () => S.Language == "tr" ? 1 : 0, v => Dispatcher.BeginInvoke(() => _app.SetLanguage(v == 1 ? "tr" : "en")));
         string[] themes = ["System", "Light", "Dark"];
         Choice(body, "\uE771", L("App theme", "Uygulama teması"), null, [L("Same as Windows", "Windows ile aynı"), L("Light", "Açık"), L("Dark", "Koyu")], () => Array.IndexOf(themes, S.AppTheme), v => { S.AppTheme = themes[v]; _app.ApplyTheme(); });
+        Choice(body, "\uE790", L("App color", "Uygulama rengi"), null, [L("Orange", "Turuncu"), L("Windows color", "Windows rengi")], () => S.WindowsAccent ? 1 : 0, v => { S.WindowsAccent = v == 1; _app.ApplyTheme(); });
         Choice(body, "\uE9CA", L("Temperature unit", "Sıcaklık birimi"), null, ["°C", "°F"], () => S.Fahrenheit ? 1 : 0, v => S.Fahrenheit = v == 1);
         int[] speeds = [500, 1000, 2000];
         Choice(body, "\uE916", L("Update every", "Yenileme aralığı"), null, [L("0.5 seconds", "0,5 saniye"), L("1 second", "1 saniye"), L("2 seconds", "2 saniye")], () => Math.Max(0, Array.FindIndex(speeds, x => x >= S.IntervalMs)), v => S.IntervalMs = speeds[v]);

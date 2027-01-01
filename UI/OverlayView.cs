@@ -12,7 +12,9 @@ sealed partial class OverlayView : FrameworkElement
     Settings _s = new();
     Reading _r = new();
     History _h = new();
-    Design _look = Designs[0];
+    Design _design = Designs[0];
+    Look _mine = new();
+    string _font = "";
     DrawingContext? _dc;
     Brush _fg = Brushes.White, _dim = Brushes.Gray, _track = Brushes.Gray, _tile = Brushes.Gray, _accent = Brushes.White, _bg = Brushes.Black;
     bool _outline;
@@ -30,18 +32,19 @@ sealed partial class OverlayView : FrameworkElement
     /// glide: move from the values on screen to the new ones instead of jumping.
     public void Show(Settings s, Reading r, History h, int? design = null, bool glide = false)
     {
-        _look = Designs[design ?? s.Design];
-        (_s, _h) = (s, h);
-        bool light = s.LightOverlay && _look.Family == "clean"; // the others have colors of their own
-        var back = light ? Color.FromRgb(0xF6, 0xF6, 0xF6) : Parse(_look.Back);
-        _fg = light ? Of("#1B1B1B") : Of(_look.Ink);
+        int index = design ?? s.Design;
+        (_s, _h, _design, _mine) = (s, h, Designs[index], s.LookOf(index));
+        var back = ColorOf(_mine, _design, "back");
+        _fg = Frozen(ColorOf(_mine, _design, "text"));
+        _font = _mine.Font.Length > 0 ? _mine.Font : _design.Font;
         (_dim, _track, _tile) = (Fade(_fg, 165), Fade(_fg, 42), Fade(_fg, 15));
         // see-through paper just looks dirty, so light designs stay solid until the slider goes below the default
-        double solid = back.R + back.G + back.B > 380 ? Math.Min(1, s.Opacity / 85.0) : s.Opacity / 100.0;
+        int opacity = _mine.Opacity ?? _design.Opacity;
+        double solid = back.R + back.G + back.B > 380 ? Math.Min(1, opacity / 85.0) : opacity / 100.0;
         _bg = Frozen(Color.FromArgb((byte)(solid * 255), back.R, back.G, back.B));
-        RenderOptions.SetEdgeMode(this, _look.Crisp ? EdgeMode.Aliased : EdgeMode.Unspecified);
-        _accent = Frozen(AccentColor(s, _look));
-        _outline = _look.Outline; // text straight on top of a game needs its own contrast
+        RenderOptions.SetEdgeMode(this, _design.Crisp ? EdgeMode.Aliased : EdgeMode.Unspecified);
+        _accent = Frozen(ColorOf(_mine, _design, "accent"));
+        _outline = _mine.Outline ?? _design.Outline; // text straight on top of a game needs its own contrast
         if (_outline) _dim = Fade(_fg, 225);
 
         if (glide && _target.Values.Count > 0)
@@ -83,11 +86,22 @@ sealed partial class OverlayView : FrameworkElement
         InvalidateVisual();
     }
 
-    /// "": the design's own color, "windows": the system accent, otherwise a hex color.
-    public static Color AccentColor(Settings s, Design d)
+    /// The color in use for "back", "text", "accent" or a group such as "cpu".
+    public static Color ColorOf(Look mine, Design d, string part) => part switch
     {
-        if (s.Accent == "windows") return SystemColors.AccentColorLight2;
-        try { return Parse(s.Accent.Length > 0 ? s.Accent : d.Accent); } catch (FormatException) { return Parse(d.Accent); }
+        "back" => Pick(mine.Back, d.Back),
+        "text" => Pick(mine.Text, d.Ink),
+        "accent" => mine.Accent == "windows" ? SystemColors.AccentColorLight2 : Pick(mine.Accent, d.Accent),
+        _ when mine.Parts.TryGetValue(part, out var own) => Pick(own, "#A9A9A9"),
+        _ when mine.Accent.Length > 0 => ColorOf(mine, d, "accent"),
+        _ => d.Parts?.TryGetValue(part, out var c) == true ? Parse(c) : GroupColor(part),
+    };
+
+    /// The user's color if it is a valid one.
+    static Color Pick(string mine, string design)
+    {
+        try { if (mine.Length > 0) return Parse(mine); } catch (FormatException) { }
+        return Parse(design);
     }
 
     protected override Size MeasureOverride(Size _) { _dc = null; return Draw(); }
@@ -97,28 +111,28 @@ sealed partial class OverlayView : FrameworkElement
         _dc = null;
         var size = Draw();
         _dc = dc;
-        if (!_look.Bare) Box(new Rect(size), _bg, _look.Radius ?? _s.Radius);
+        if (!_design.Bare) Box(new Rect(size), _bg, Radius);
         Draw();
         _dc = null;
     }
 
     Size Draw()
     {
-        var groups = Metrics.Groups
-            .Select(g => (Key: g, Items: Metrics.All.Where(m => m.Group == g && _s.Items.Contains(m.Id)).ToList()))
+        var groups = (_s.Order.Count > 0 ? _s.Ordered() : Metrics.All.GroupBy(m => m.Group))
+            .Select(g => (g.Key, Items: g.Where(m => _s.Items.Contains(m.Id)).ToList()))
             .Where(g => g.Items.Any(m => _r[m.Id] != null)).ToList();
         if (groups.Count == 0)
         {
             string text = _r.Error ?? (_r.Values.Count == 0 ? Lang.L("Reading sensors…", "Sensörler okunuyor…") : Lang.L("No values to show", "Gösterilecek değer yok"));
             return new Size(24 + Run(12, 17, 0, (text, 12, _dim, false)), 34);
         }
-        return _look.Draw(this, groups);
+        return _design.Draw(this, groups);
     }
 
     // ---------- building blocks ----------
 
     FormattedText Text(string s, double size, Brush b, bool bold) =>
-        new(s, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Face(_look.Font, bold), size, b, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        new(s, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Face(_font, bold), size, b, VisualTreeHelper.GetDpi(this).PixelsPerDip);
 
     /// Pieces of text on a shared baseline, vertically centered on cy. align: 0 left, 0.5 center, 1 right. Returns the width.
     double Run(double x, double cy, double align, params (string S, double Size, Brush Color, bool Bold)[] parts)
@@ -144,7 +158,7 @@ sealed partial class OverlayView : FrameworkElement
     double Val(Metric m, double size, double x, double cy, double align, bool bold = false, bool mark = true)
     {
         var (num, unit) = Metrics.Format(m, _r[m.Id], _s.Fahrenheit);
-        if (_look.Mono && _s.Heat(m, _r[m.Id]) == 2) unit += " !";
+        if (_design.Mono && _s.Heat(m, _r[m.Id]) == 2) unit += " !";
         return Run(x, cy, align, (mark ? Mark(m) : "", Math.Max(9, size * 0.62), _dim, false), (num, size, ValueColor(m), bold), (unit, Math.Max(9, size * 0.62), _dim, false));
     }
 
@@ -155,13 +169,13 @@ sealed partial class OverlayView : FrameworkElement
         return Text(Mark(m), Math.Max(9, size * 0.62), _fg, false).WidthIncludingTrailingWhitespace + Text(num, size, _fg, bold).WidthIncludingTrailingWhitespace + Text(unit, Math.Max(9, size * 0.62), _fg, false).WidthIncludingTrailingWhitespace;
     }
 
-    Brush ValueColor(Metric m) => _look.Mono ? _fg : _s.Heat(m, _r[m.Id]) switch { 2 => Hot, 1 => Warm, _ => _fg };
+    Brush ValueColor(Metric m) => _design.Mono ? _fg : _s.Heat(m, _r[m.Id]) switch { 2 => Hot, 1 => Warm, _ => _fg };
 
     Brush FillColor(Metric m)
     {
         int heat = _s.Heat(m, _r[m.Id]);
         if (heat > 0) return heat == 2 ? Hot : Warm;
-        if (!_s.HeatColors || Metrics.Fraction(m, _r) is not double f) return _accent;
+        if (!_mine.HeatColors || Metrics.Fraction(m, _r) is not double f) return _mine.Parts.ContainsKey(m.Group) ? Group(m.Group) : _accent;
         return m.Kind == Kind.Temp || f < 0.6 ? HeatOk : f < 0.85 ? HeatMid : Hot;
     }
 
@@ -173,8 +187,14 @@ sealed partial class OverlayView : FrameworkElement
         if (Metrics.Fraction(m, _r) is double f and > 0) Box(new Rect(x, y, Math.Max(h, w * f), h), FillColor(m), h / 2);
     }
 
-    double Label(string g, double x, double cy, double align = 0) => Run(x, cy, align, (Metrics.Short(g), 11, _dim, true));
-    double LabelColumn(List<(string Key, List<Metric> Items)> groups) => groups.Max(g => Text(Metrics.Short(g.Key), 11, _dim, true).Width) + 12;
+    double Label(string g, double x, double cy, double align = 0) => Run(x, cy, align, (Title(g), 11, _mine.Parts.ContainsKey(g) ? Group(g) : _dim, true));
+    double LabelColumn(List<(string Key, List<Metric> Items)> groups) => groups.Max(g => Text(Title(g.Key), 11, _dim, true).Width) + 12;
+
+    double Radius => _mine.Radius ?? _design.Radius;
+
+    /// The user's own label, the model name if asked for, otherwise "CPU".
+    string Title(string g) =>
+        _s.Names.TryGetValue(g, out var own) && own.Trim().Length > 0 ? own.Trim() : _s.DeviceNames && DeviceName(g) is { Length: > 0 } model ? model : Metrics.Short(g);
 
     string DeviceName(string g) => g == "cpu" ? _r.CpuName : g == "gpu" ? _r.GpuName : "";
 
@@ -191,7 +211,7 @@ sealed partial class OverlayView : FrameworkElement
         {
             Label(key, pad, y + 12);
             double main = Val(items[0], 18, right, y + 12, 1, true);
-            if (_dc != null && DeviceName(key) is { Length: > 0 } name)
+            if (_dc != null && DeviceName(key) is { Length: > 0 } name && name != Title(key))
             {
                 var t = Text(name, 11, _dim, false);
                 t.MaxTextWidth = Math.Max(1, right - main - 10 - left);
@@ -227,8 +247,8 @@ sealed partial class OverlayView : FrameworkElement
         foreach (var (key, items) in groups)
         {
             var rest = items.Skip(1).Take(3).ToList();
-            double w = Math.Max(96, pad * 2 + Math.Max(Slot(items[0], 24, true), rest.Count == 0 ? 0 : rest.Max(m => Slot(m, 12))));
-            Box(new Rect(x, 0, w, h), _bg, _s.Radius);
+            double w = Math.Max(96, pad * 2 + Math.Max(Math.Max(Text(Title(key), 11, _dim, true).Width, Slot(items[0], 24, true)), rest.Count == 0 ? 0 : rest.Max(m => Slot(m, 12))));
+            Box(new Rect(x, 0, w, h), _bg, Radius);
             Label(key, x + pad, 17);
             Val(items[0], 24, x + pad, 40, 0, true);
             for (int i = 0; i < rest.Count; i++) Val(rest[i], 12, x + pad, 64 + i * 16, 0);
@@ -281,7 +301,7 @@ sealed partial class OverlayView : FrameworkElement
         const double pad = 12, d = 58, cellH = 84;
         var cells = groups.SelectMany(g => g.Items).ToList();
         int cols = Math.Min(4, cells.Count);
-        double cellW = Math.Max(70, cells.Max(m => Metrics.Fraction(m, _r) == null ? Slot(m, 15, true) + 10 : 0));
+        double cellW = Math.Max(70, 10 + cells.Max(m => Math.Max(Text(Caption(m), 10, _dim, false).Width, Metrics.Fraction(m, _r) == null ? Slot(m, 15, true) : 0)));
         for (int i = 0; i < cells.Count; i++)
         {
             var m = cells[i];
@@ -319,7 +339,7 @@ sealed partial class OverlayView : FrameworkElement
         foreach (var (key, items) in groups)
         {
             var box = new Rect(pad, y, w - pad * 2, h);
-            Box(box, _tile, Math.Min(6, _s.Radius));
+            Box(box, _tile, Math.Min(6, Radius));
             if (_dc != null && items[0].Kind != Kind.Time) Graph(_dc, new Rect(box.X, box.Y + 14, box.Width, h - 14), _h[items[0].Id], items[0], FillColor(items[0]));
             double label = Label(key, box.X + 10, y + 14);
             if (items.Count > 1) Val(items[1], 12, box.X + 18 + label, y + 14, 0);
@@ -363,7 +383,8 @@ sealed partial class OverlayView : FrameworkElement
         double x = pad;
         foreach (var (key, items) in groups)
         {
-            double start = x;
+            double start = x, spare = Math.Max(0, Text(Title(key), 11, _dim, true).Width + 4 - items.Sum(m => Math.Max(36, Slot(m, 13) + 8)));
+            x += spare / 2;
             foreach (var m in items)
             {
                 double w = Math.Max(36, Slot(m, 13) + 8), cx = x + w / 2;
@@ -377,6 +398,7 @@ sealed partial class OverlayView : FrameworkElement
                 else if (_dc != null && m.Kind != Kind.Time) Graph(_dc, new Rect(x + 4, pad + 18, w - 8, barH), _h[m.Id], m, FillColor(m));
                 x += w;
             }
+            x += spare / 2;
             Label(key, (start + x) / 2, pad + barH + 32, 0.5);
             x += 8;
         }
@@ -386,10 +408,10 @@ sealed partial class OverlayView : FrameworkElement
     Size GameText(List<(string Key, List<Metric> Items)> groups)
     {
         const double row = 21;
-        double lab = LabelColumn(groups) + 6, right = 0, y = 4;
+        double lab = groups.Max(g => Text(Title(g.Key), 13, _dim, true).Width) + 14, right = 0, y = 4;
         foreach (var (key, items) in groups)
         {
-            Run(4, y + row / 2, 0, (Metrics.Short(key), 13, _accent, true));
+            Run(4, y + row / 2, 0, (Title(key), 13, _mine.Parts.ContainsKey(key) ? Group(key) : _accent, true));
             double x = 4 + lab;
             foreach (var m in items)
             {
@@ -408,7 +430,7 @@ sealed partial class OverlayView : FrameworkElement
         const double pad = 16, gap = 22;
         int cols = Math.Min(3, groups.Count);
         bool sub = groups.Any(g => g.Items.Count > 1);
-        double cellW = groups.Max(g => Math.Max(Slot(g.Items[0], 36), g.Items.Skip(1).Take(2).Sum(m => Slot(m, 12) + 8))), cellH = sub ? 84 : 66;
+        double cellW = groups.Max(g => Math.Max(Math.Max(Text(Title(g.Key), 11, _dim, true).Width, Slot(g.Items[0], 36)), g.Items.Skip(1).Take(2).Sum(m => Slot(m, 12) + 8))), cellH = sub ? 84 : 66;
         for (int i = 0; i < groups.Count; i++)
         {
             var (key, items) = groups[i];

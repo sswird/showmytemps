@@ -29,6 +29,7 @@ sealed class OverlayWindow : Window
         SizeToContent = SizeToContent.WidthAndHeight;
         Content = _view;
         SizeChanged += (_, _) => Place();
+        Closed += (_, _) => _handle = 0;
         DpiChanged += (_, _) => Dispatcher.BeginInvoke(Place);
         MouseLeftButtonDown += (_, _) => { if (_movable && Mouse.LeftButton == MouseButtonState.Pressed) { DragMove(); RememberPosition(); } };
     }
@@ -61,6 +62,7 @@ sealed class OverlayWindow : Window
 
     public void Refresh()
     {
+        if (_handle == 0) return; // while quitting, this window can be gone before the others
         var s = _app.Settings;
         _view.LayoutTransform = new ScaleTransform(s.Scale / 100.0, s.Scale / 100.0);
         _view.Show(s, _app.Last, _app.History, glide: s.Smooth && !Win32.FullscreenAppRunning()); // a game gets the processor to itself
