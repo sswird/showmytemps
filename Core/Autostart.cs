@@ -1,12 +1,13 @@
+using System.IO;
 using System.Diagnostics;
 using System.Security;
 using System.Text;
 
 namespace ShowMyTemps;
 
-/// Uygulama yönetici izniyle çalıştığı için Run kayıt anahtarı işe yaramaz (UAC atlanır).
-/// Bunun yerine "en yüksek ayrıcalıkla" çalışan bir oturum açma görevi kaydedilir.
-internal static class Autostart
+/// Windows skips apps that need administrator rights in the Run registry key,
+/// so a logon task with "highest privileges" is registered instead.
+static class Autostart
 {
     private const string TaskName = "ShowMyTemps";
 
@@ -16,12 +17,12 @@ internal static class Autostart
     {
         if (!on) return Schtasks($"/delete /tn \"{TaskName}\" /f") == 0;
 
-        string exe = Environment.ProcessPath ?? Application.ExecutablePath;
+        string exe = Environment.ProcessPath!;
         string user = $"{Environment.UserDomainName}\\{Environment.UserName}";
         string xml = $"""
             <?xml version="1.0" encoding="UTF-16"?>
             <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-              <RegistrationInfo><Description>ShowMyTemps donanım overlay'i</Description></RegistrationInfo>
+              <RegistrationInfo><Description>ShowMyTemps hardware overlay</Description></RegistrationInfo>
               <Triggers>
                 <LogonTrigger>
                   <Enabled>true</Enabled>
@@ -55,7 +56,7 @@ internal static class Autostart
             </Task>
             """;
 
-        string tmp = Path.Combine(Path.GetTempPath(), "showmytemps_task.xml");
+        string tmp = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
         try
         {
             File.WriteAllText(tmp, xml, Encoding.Unicode);
