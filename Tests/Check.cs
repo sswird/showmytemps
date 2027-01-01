@@ -53,19 +53,24 @@ static class Check
         var v1 = Settings.ImportV1("""{"Language":"tr","Layout":17,"Scale":90,"Accent":"heat","CpuWarn":95,"CpuHot":90,"Items":[{"Id":"fps","On":true},{"Id":"cpu.temp","On":false},{"Id":"old.thing","On":true}]}""");
         Is((v1.Language, v1.Scale, v1.HeatColors, string.Join(",", v1.Items)), ("tr", 90, true, "fps"), "v1 import");
         Is(v1.Limits["cpu"][1], 90, "nonsense limits are replaced");
-        Is(OverlayView.Designs.Length, OverlayView.DesignCount, "design names");
+
+        Is(OverlayView.Order.Order().SequenceEqual(Enumerable.Range(0, OverlayView.Designs.Length)), true, "gallery lists every design once");
 
         // every design has to cope with any mix of values, including none
         var every = Metrics.All.Select(m => m.Id).ToHashSet();
         var mixes = new[] { new Settings().Items, every, [], ["net.up"], ["ram.load", "gpu.vram"] };
+        var extreme = new Reading { VramTotal = 1, RamTotal = 1, Values = Metrics.All.ToDictionary(m => m.Id, m => m.Kind == Kind.Time ? 1439 : 123_456f) };
+        var zero = new Reading { Values = Metrics.All.ToDictionary(m => m.Id, _ => 0f) };
         foreach (var items in mixes)
-            foreach (var r in new[] { OverlayView.Sample, new Reading() })
-                for (int d = 0; d < OverlayView.DesignCount; d++)
+            foreach (var r in new[] { OverlayView.Sample, extreme, zero, new Reading() })
+                for (int d = 0; d < OverlayView.Designs.Length; d++)
                 {
                     var v = new OverlayView();
                     v.Show(new Settings { Items = items }, r, OverlayView.SampleHistory, d);
                     Render(v, null);
                 }
+        var half = OverlayView.Blend(new() { Values = { ["cpu.temp"] = 40, ["sys.time"] = 10 } }, new() { Values = { ["cpu.temp"] = 60, ["sys.time"] = 20, ["fps"] = 90 } }, 0.5f);
+        Is((half["cpu.temp"], half["sys.time"], half["fps"]), (50f, 20f, 90f), "glide between readings");
         Console.WriteLine("checks ok");
         if (args is ["sensors"]) Sensors();
         else if (args is ["etl", var file])
@@ -94,7 +99,7 @@ static class Check
         foreach (var m in Metrics.All) { var (n, u) = Metrics.Format(m, r[m.Id], false); Console.WriteLine($"{m.Id,-12} {n}{u}"); }
     }
 
-    static Size Render(FrameworkElement v, string? path, Brush? back = null, double scale = 1.5)
+    static Size Render(FrameworkElement v, string? path, Brush? back = null, double scale = 1.25)
     {
         v.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         v.Arrange(new Rect(v.DesiredSize));
@@ -121,8 +126,8 @@ static class Check
         Directory.CreateDirectory(dir);
         foreach (var (name, settings) in new[] { ("default", new Settings()), ("all", new Settings { Items = every, HeatColors = true }), ("light", new Settings { LightOverlay = true }) })
         {
-            var sheet = new WrapPanel { Width = 1000, Background = new LinearGradientBrush(Color.FromRgb(0x3A, 0x5A, 0x7E), Color.FromRgb(0x8A, 0x6E, 0x8C), 35) };
-            for (int d = 0; d < OverlayView.DesignCount; d++)
+            var sheet = new WrapPanel { Width = 1300, Background = new SolidColorBrush(Color.FromRgb(0x5A, 0x60, 0x66)) };
+            for (int d = 0; d < OverlayView.Designs.Length; d++)
             {
                 var v = new OverlayView { Margin = new(14), VerticalAlignment = VerticalAlignment.Top };
                 v.Show(settings, OverlayView.Sample, OverlayView.SampleHistory, d);
@@ -131,16 +136,42 @@ static class Check
             Render(sheet, Path.Combine(dir, $"designs-{name}.png"));
         }
 
+        foreach (double t in new[] { 0.4, 1.0, 1.7, 2.6, 4.0 })
+        {
+            var splash = new SplashView { Ready = 1.5 };
+            splash.Show(t, t > 1.5 ? OverlayView.Sample : new Reading(), new Settings());
+            Render(splash, Path.Combine(dir, $"splash-{t:0.0}.png".Replace(',', '.')), Brushes.Gray);
+        }
+
         var app = new App { Last = new Reading { Values = new(OverlayView.Sample.Values), CpuName = "Ryzen 7 7800X3D", GpuName = "RTX 5070", VramTotal = 12, RamTotal = 32, All = [new("CPU", "Core", "Temperature", 64.2f, 40, 71), new("GPU", "Fan", "Fan", 1480, 0, 1600)] } };
         for (int i = 0; i < History.Length; i++) app.History.Add(new Reading { Values = OverlayView.Sample.Values.ToDictionary(p => p.Key, p => OverlayView.SampleHistory[p.Key][i]) });
         app.Overlay = new OverlayWindow(app);
+        foreach (var (id, v) in OverlayView.Sample.Values) app.Peaks[id] = v * 1.1f;
+        Is(MainWindow.Desktop(Path.Combine(dir, "designs-default.png")) is DrawingBrush, true, "wallpaper loads");
+        Is(MainWindow.Desktop(Path.Combine(dir, "missing.png")) is SolidColorBrush, true, "no wallpaper");
+
+        // the opening screen has to end by itself
+        var splashed = new SplashWindow(app) { WindowStartupLocation = WindowStartupLocation.Manual, Left = -6000 };
+        var frame = new DispatcherFrame();
+        int frames = 0;
+        void Count(object? _, EventArgs __) => frames++;
+        CompositionTarget.Rendering += Count;
+        splashed.Closed += (_, _) => frame.Continue = false;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        splashed.Show();
+        Dispatcher.PushFrame(frame);
+        CompositionTarget.Rendering -= Count;
+        Is(clock.Elapsed.TotalSeconds is > 3 and < 6, true, "opening screen length");
+        Console.WriteLine($"opening screen: {clock.Elapsed.TotalSeconds:0.0} s at {frames / clock.Elapsed.TotalSeconds:0} FPS");
+
+        app.Settings.Welcomed = true;
         foreach (var (theme, turkish) in new[] { (ThemeMode.Dark, false), (ThemeMode.Light, true) })
         {
             app.ThemeMode = theme;
             Lang.Turkish = turkish;
             var w = new MainWindow(app) { WindowStartupLocation = WindowStartupLocation.Manual, Left = -6000, Top = 0, ShowInTaskbar = false, ShowActivated = false };
             w.Show();
-            var nav = (ListBox)((Grid)w.Content).Children[0];
+            var nav = w.Nav;
             for (int p = 0; p < 5; p++)
             {
                 nav.SelectedIndex = p;
@@ -151,6 +182,12 @@ static class Check
             }
             w.Close();
         }
+        app.Settings.Welcomed = false;
+        var hello = new MainWindow(app) { WindowStartupLocation = WindowStartupLocation.Manual, Left = -6000, Top = 0, ShowInTaskbar = false, ShowActivated = false };
+        hello.Show();
+        hello.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Save((FrameworkElement)hello.Content, ((FrameworkElement)hello.Content).RenderSize, Path.Combine(dir, "welcome.png"), new SolidColorBrush(Color.FromRgb(243, 243, 243)), 1);
+        hello.Close();
         Console.WriteLine("pictures in " + dir);
     }
 }

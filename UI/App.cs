@@ -21,6 +21,7 @@ sealed class App : Application
         if (!first) { showEvent.Set(); return; } // already running: that copy opens its window
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log(e.ExceptionObject);
         var app = new App();
+        app.Startup += (_, _) => app.Begin();
         new Thread(() => { while (showEvent.WaitOne()) app.Dispatcher.BeginInvoke(app.OpenWindow); }) { IsBackground = true }.Start();
         app.Run();
     }
@@ -28,6 +29,8 @@ sealed class App : Application
     public readonly Settings Settings = Settings.Load();
     public readonly History History = new();
     public Reading Last = new();
+    /// Highest value of everything since the app started.
+    public readonly Dictionary<string, float> Peaks = [];
     public readonly SensorHub Hub = new();
     public OverlayWindow Overlay = null!;
     public readonly bool[] HotkeyOk = [true, true, true];
@@ -37,6 +40,7 @@ sealed class App : Application
 
     Forms.NotifyIcon? _tray;
     MainWindow? _window;
+    SplashWindow? _splash;
     DispatcherTimer _save = null!;
     readonly Dictionary<string, DateTime> _alerted = [];
     bool _errorShown;
@@ -66,7 +70,8 @@ sealed class App : Application
         catch { }
     }
 
-    protected override void OnStartup(StartupEventArgs e)
+    /// Called by Main and not by WPF, so the self-check can create an App without starting the sensors and overlay.
+    void Begin()
     {
         try { Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
         Lang.Turkish = Settings.Language == "tr";
@@ -86,13 +91,19 @@ sealed class App : Application
         ApplyToHub();
         Hub.Start();
         Overlay.Refresh();
-        if (!Settings.StartHidden) OpenWindow();
+        if (Settings.StartHidden) return;
+        if (!Settings.Splash) { OpenWindow(); return; }
+        _splash = new SplashWindow(this);
+        ApplyToHub();
+        _splash.Closed += (_, _) => { _splash = null; OpenWindow(); };
+        _splash.Show();
     }
 
     void OnReading(Reading r)
     {
         Last = r;
         History.Add(r);
+        foreach (var (id, v) in r.Values) Peaks[id] = Math.Max(v, Peaks.GetValueOrDefault(id, v));
         Overlay.Refresh();
         Updated?.Invoke();
         CheckAlerts(r);
@@ -116,7 +127,7 @@ sealed class App : Application
     /// The window shows everything while it is open; otherwise only what the overlay and alerts need is read.
     public void ApplyToHub()
     {
-        bool all = _window != null;
+        bool all = _window != null || _splash != null;
         var groups = all ? Metrics.Groups.ToHashSet() : Metrics.All.Where(m => Settings.Items.Contains(m.Id)).Select(m => m.Group).ToHashSet();
         if (Settings.Alerts) groups.UnionWith(Settings.Limits.Keys);
         Hub.Groups = groups;
@@ -127,10 +138,11 @@ sealed class App : Application
     public void ApplyTheme() => ThemeMode = Settings.AppTheme switch { "Light" => ThemeMode.Light, "Dark" => ThemeMode.Dark, _ => ThemeMode.System };
 
     public void ToggleOverlay() { Settings.Shown = !Settings.Shown; Changed(); _window?.Sync(); }
-    void NextDesign() { Settings.Design = (Settings.Design + 1) % OverlayView.DesignCount; Changed(); _window?.Sync(); }
+    void NextDesign() { Settings.Design = OverlayView.Order[(Array.IndexOf(OverlayView.Order, Settings.Design) + 1) % OverlayView.Order.Length]; Changed(); _window?.Sync(); }
 
     public void OpenWindow()
     {
+        if (_splash != null) { _splash.Finish(); return; } // opens the window when it is gone
         if (_window == null)
         {
             _window = new MainWindow(this);

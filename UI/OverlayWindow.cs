@@ -63,7 +63,7 @@ sealed class OverlayWindow : Window
     {
         var s = _app.Settings;
         _view.LayoutTransform = new ScaleTransform(s.Scale / 100.0, s.Scale / 100.0);
-        _view.Show(s, _app.Last, _app.History);
+        _view.Show(s, _app.Last, _app.History, glide: s.Smooth && !Win32.FullscreenAppRunning()); // a game gets the processor to itself
         bool show = s.Shown && (!s.FullscreenOnly || _movable || Win32.FullscreenAppRunning());
         if (show != IsVisible) { if (show) { Show(); Place(); } else Hide(); }
         // other topmost windows can end up above it

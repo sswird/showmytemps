@@ -1,24 +1,18 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace ShowMyTemps;
 
 /// Draws the overlay. The real overlay, the live preview and the design thumbnails all use this class.
 /// Every design is one method that runs twice: first without a DrawingContext to get the size, then to draw.
-sealed class OverlayView : FrameworkElement
+sealed partial class OverlayView : FrameworkElement
 {
-    public static (string En, string Tr)[] Designs =>
-    [
-        ("Panel", "Panel"), ("Widgets", "Bileşenler"), ("Table", "Tablo"), ("Bar", "Şerit"), ("Rings", "Halkalar"),
-        ("Graphs", "Grafikler"), ("Columns", "Sütunlar"), ("In-game text", "Oyun içi yazı"), ("Big numbers", "Büyük sayılar"),
-    ];
-    public const int DesignCount = 9;
-
     Settings _s = new();
     Reading _r = new();
     History _h = new();
-    int _design;
+    Design _look = Designs[0];
     DrawingContext? _dc;
     Brush _fg = Brushes.White, _dim = Brushes.Gray, _track = Brushes.Gray, _tile = Brushes.Gray, _accent = Brushes.White, _bg = Brushes.Black;
     bool _outline;
@@ -26,33 +20,74 @@ sealed class OverlayView : FrameworkElement
     static readonly Brush Warm = Frozen(Color.FromRgb(0xFC, 0xB8, 0x3C)), Hot = Frozen(Color.FromRgb(0xFF, 0x5F, 0x57));
     static readonly Brush HeatOk = Frozen(Color.FromRgb(0x5F, 0xC9, 0x8B)), HeatMid = Frozen(Color.FromRgb(0xE8, 0xC2, 0x4A));
     static readonly Pen Outline = FrozenPen(Color.FromArgb(220, 0, 0, 0), 3);
-    static readonly Typeface Regular = Face(FontWeights.Normal), Bold = Face(FontWeights.SemiBold);
+    static readonly Dictionary<(string, bool), Typeface> Faces = [];
 
-    static Typeface Face(FontWeight w) => new(new FontFamily("Segoe UI Variable Text, Segoe UI"), FontStyles.Normal, w, FontStretches.Normal);
+    static Typeface Face(string font, bool bold) => Faces.TryGetValue((font, bold), out var f) ? f
+        : Faces[(font, bold)] = new(new FontFamily(font), FontStyles.Normal, bold ? FontWeights.SemiBold : FontWeights.Normal, FontStretches.Normal);
     static Brush Frozen(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
     static Pen FrozenPen(Color c, double w) { var p = new Pen(Frozen(c), w) { LineJoin = PenLineJoin.Round }; p.Freeze(); return p; }
 
-    public void Show(Settings s, Reading r, History h, int? design = null)
+    /// glide: move from the values on screen to the new ones instead of jumping.
+    public void Show(Settings s, Reading r, History h, int? design = null, bool glide = false)
     {
-        (_s, _r, _h, _design) = (s, r, h, design ?? s.Design);
-        bool light = s.LightOverlay;
-        Color fg = light ? Color.FromRgb(0x1B, 0x1B, 0x1B) : Colors.White;
-        Brush Tint(byte a) => Frozen(Color.FromArgb(a, fg.R, fg.G, fg.B));
-        (_fg, _dim, _track, _tile) = (Frozen(fg), Tint(160), Tint(40), Tint(14));
-        Color bg = light ? Color.FromRgb(0xF6, 0xF6, 0xF6) : Color.FromRgb(0x1F, 0x1F, 0x1F);
-        _bg = Frozen(Color.FromArgb((byte)(s.Opacity * 255 / 100), bg.R, bg.G, bg.B));
-        _accent = Frozen(AccentColor(s));
-        // plain text over a game needs its own contrast
-        _outline = _design == 7;
-        if (_outline) (_fg, _dim) = (Brushes.White, Frozen(Color.FromRgb(0xD0, 0xD0, 0xD0)));
+        _look = Designs[design ?? s.Design];
+        (_s, _h) = (s, h);
+        bool light = s.LightOverlay && _look.Family == "clean"; // the others have colors of their own
+        var back = light ? Color.FromRgb(0xF6, 0xF6, 0xF6) : Parse(_look.Back);
+        _fg = light ? Of("#1B1B1B") : Of(_look.Ink);
+        (_dim, _track, _tile) = (Fade(_fg, 165), Fade(_fg, 42), Fade(_fg, 15));
+        // see-through paper just looks dirty, so light designs stay solid until the slider goes below the default
+        double solid = back.R + back.G + back.B > 380 ? Math.Min(1, s.Opacity / 85.0) : s.Opacity / 100.0;
+        _bg = Frozen(Color.FromArgb((byte)(solid * 255), back.R, back.G, back.B));
+        RenderOptions.SetEdgeMode(this, _look.Crisp ? EdgeMode.Aliased : EdgeMode.Unspecified);
+        _accent = Frozen(AccentColor(s, _look));
+        _outline = _look.Outline; // text straight on top of a game needs its own contrast
+        if (_outline) _dim = Fade(_fg, 225);
+
+        if (glide && _target.Values.Count > 0)
+        {
+            (_from, _target, _started) = (_r, r, Environment.TickCount64);
+            _timer ??= new DispatcherTimer(TimeSpan.FromMilliseconds(33), DispatcherPriority.Render, (_, _) => Step(), Dispatcher);
+            _timer.Start();
+        }
+        else
+        {
+            _timer?.Stop();
+            _r = _target = r;
+        }
+        Redraw();
+    }
+
+    Reading _from = new(), _target = new();
+    long _started;
+    DispatcherTimer? _timer;
+
+    void Step()
+    {
+        double t = Math.Clamp((Environment.TickCount64 - _started) / 400.0, 0, 1);
+        if (t >= 1) _timer!.Stop();
+        _r = Blend(_from, _target, (float)(1 - Math.Pow(1 - t, 3)));
+        Redraw();
+    }
+
+    public static Reading Blend(Reading a, Reading b, float t) => t >= 1 ? b : new()
+    {
+        CpuName = b.CpuName, GpuName = b.GpuName, VramTotal = b.VramTotal, RamTotal = b.RamTotal, Error = b.Error,
+        // the clock must not count through the minutes in between
+        Values = b.Values.ToDictionary(p => p.Key, p => p.Key != "sys.time" && a[p.Key] is float from ? from + (p.Value - from) * t : p.Value),
+    };
+
+    void Redraw()
+    {
         InvalidateMeasure();
         InvalidateVisual();
     }
 
-    public static Color AccentColor(Settings s)
+    /// "": the design's own color, "windows": the system accent, otherwise a hex color.
+    public static Color AccentColor(Settings s, Design d)
     {
-        try { if (s.Accent.Length > 0) return (Color)ColorConverter.ConvertFromString(s.Accent); } catch (FormatException) { }
-        return s.LightOverlay ? SystemColors.AccentColorDark1 : SystemColors.AccentColorLight2;
+        if (s.Accent == "windows") return SystemColors.AccentColorLight2;
+        try { return Parse(s.Accent.Length > 0 ? s.Accent : d.Accent); } catch (FormatException) { return Parse(d.Accent); }
     }
 
     protected override Size MeasureOverride(Size _) { _dc = null; return Draw(); }
@@ -62,7 +97,7 @@ sealed class OverlayView : FrameworkElement
         _dc = null;
         var size = Draw();
         _dc = dc;
-        if (_design is not (1 or 7)) Box(new Rect(size), _bg, _s.Radius); // widgets have one background each, in-game text none
+        if (!_look.Bare) Box(new Rect(size), _bg, _look.Radius ?? _s.Radius);
         Draw();
         _dc = null;
     }
@@ -77,17 +112,13 @@ sealed class OverlayView : FrameworkElement
             string text = _r.Error ?? (_r.Values.Count == 0 ? Lang.L("Reading sensors…", "Sensörler okunuyor…") : Lang.L("No values to show", "Gösterilecek değer yok"));
             return new Size(24 + Run(12, 17, 0, (text, 12, _dim, false)), 34);
         }
-        return _design switch
-        {
-            1 => Widgets(groups), 2 => Table(groups), 3 => Strip(groups), 4 => Rings(groups), 5 => Graphs(groups),
-            6 => Columns(groups), 7 => GameText(groups), 8 => BigNumbers(groups), _ => Panel(groups),
-        };
+        return _look.Draw(this, groups);
     }
 
     // ---------- building blocks ----------
 
     FormattedText Text(string s, double size, Brush b, bool bold) =>
-        new(s, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, bold ? Bold : Regular, size, b, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        new(s, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Face(_look.Font, bold), size, b, VisualTreeHelper.GetDpi(this).PixelsPerDip);
 
     /// Pieces of text on a shared baseline, vertically centered on cy. align: 0 left, 0.5 center, 1 right. Returns the width.
     double Run(double x, double cy, double align, params (string S, double Size, Brush Color, bool Bold)[] parts)
@@ -113,6 +144,7 @@ sealed class OverlayView : FrameworkElement
     double Val(Metric m, double size, double x, double cy, double align, bool bold = false, bool mark = true)
     {
         var (num, unit) = Metrics.Format(m, _r[m.Id], _s.Fahrenheit);
+        if (_look.Mono && _s.Heat(m, _r[m.Id]) == 2) unit += " !";
         return Run(x, cy, align, (mark ? Mark(m) : "", Math.Max(9, size * 0.62), _dim, false), (num, size, ValueColor(m), bold), (unit, Math.Max(9, size * 0.62), _dim, false));
     }
 
@@ -123,7 +155,7 @@ sealed class OverlayView : FrameworkElement
         return Text(Mark(m), Math.Max(9, size * 0.62), _fg, false).WidthIncludingTrailingWhitespace + Text(num, size, _fg, bold).WidthIncludingTrailingWhitespace + Text(unit, Math.Max(9, size * 0.62), _fg, false).WidthIncludingTrailingWhitespace;
     }
 
-    Brush ValueColor(Metric m) => _s.Heat(m, _r[m.Id]) switch { 2 => Hot, 1 => Warm, _ => _fg };
+    Brush ValueColor(Metric m) => _look.Mono ? _fg : _s.Heat(m, _r[m.Id]) switch { 2 => Hot, 1 => Warm, _ => _fg };
 
     Brush FillColor(Metric m)
     {
@@ -256,18 +288,14 @@ sealed class OverlayView : FrameworkElement
             double cx = pad + i % cols * cellW + cellW / 2, top = pad + i / cols * cellH, cy = top + d / 2;
             if (Metrics.Fraction(m, _r) is double f)
             {
-                if (_dc != null)
-                {
-                    _dc.DrawEllipse(null, new Pen(_track, 5), new Point(cx, cy), d / 2 - 3, d / 2 - 3);
-                    Arc(new Point(cx, cy), d / 2 - 3, f, FillColor(m));
-                }
+                ArcLine(new(cx, cy), d / 2 - 3, -90, 360, Stroke(_track, 5));
+                ArcLine(new(cx, cy), d / 2 - 3, -90, 360 * f, Stroke(FillColor(m), 5));
                 // inside the ring the unit would not fit beside "18.4"
                 var (num, unit) = Metrics.Format(m, _r[m.Id], _s.Fahrenheit);
                 Run(cx, cy, 0.5, (num, 15, ValueColor(m), true), (m.Kind == Kind.GB ? "" : unit[..1], 10, _dim, false));
             }
             else Val(m, 15, cx, cy, 0.5, true, mark: false); // named underneath
-            string name = m.Group == "fps" ? m.Name : $"{Metrics.Short(m.Group)} {Tiny(m)}";
-            Run(cx, top + d + 10, 0.5, (name, 10, _dim, false));
+            Run(cx, top + d + 10, 0.5, (Caption(m), 10, _dim, false));
         }
         return new Size(pad * 2 + cols * cellW, pad * 2 + (cells.Count + cols - 1) / cols * cellH - 6);
     }
@@ -283,19 +311,6 @@ sealed class OverlayView : FrameworkElement
         Kind.Time => "",
         _ => m.Id is "disk.read" ? Lang.L("read", "okuma") : m.Id is "disk.write" ? Lang.L("write", "yazma") : m.Id is "net.down" ? "↓" : "↑",
     };
-
-    void Arc(Point c, double r, double f, Brush b)
-    {
-        if (f <= 0) return;
-        double a = Math.Min(f, 0.9999) * 2 * Math.PI; // a full circle would start and end on the same point and vanish
-        var g = new StreamGeometry();
-        using (var x = g.Open())
-        {
-            x.BeginFigure(new Point(c.X, c.Y - r), false, false);
-            x.ArcTo(new Point(c.X + r * Math.Sin(a), c.Y - r * Math.Cos(a)), new Size(r, r), 0, f > 0.5, SweepDirection.Clockwise, true, false);
-        }
-        _dc!.DrawGeometry(null, new Pen(b, 5) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round }, g);
-    }
 
     Size Graphs(List<(string Key, List<Metric> Items)> groups)
     {

@@ -8,7 +8,8 @@ Get `ShowMyTemps.exe` from [Releases](https://github.com/sswird/showmytemps/rele
 
 ## What it does
 
-- 9 overlay designs: panel, widgets, table, bar, rings, graphs, columns, in-game text, big numbers
+- 30 overlay designs, from a plain panel to a car dashboard, pocket LCD, shop receipt, bedside monitor, metro map, fighter HUD, sticky note, glow tubes, 8-bit and full sentences
+- Opens like a car: the needles sweep, then settle on your real temperatures
 - Pick the values, color, size, opacity and corner; see every change live
 - FPS, 1% low and frame time in DirectX 9–12 games (Vulkan and OpenGL report none), without touching the game
 - Overview of your hardware with graphs, plus a searchable list of every sensor

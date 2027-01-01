@@ -12,12 +12,15 @@ class Settings
     public int IntervalMs { get; set; } = 1000;
     public bool StartHidden { get; set; }
     public bool TrayHintShown { get; set; }
+    public bool Welcomed { get; set; }
+    public bool Splash { get; set; } = true;
 
     public bool Shown { get; set; } = true;
     public bool FullscreenOnly { get; set; }
     public int Design { get; set; }
     public bool LightOverlay { get; set; }
-    public string Accent { get; set; } = "";   // "" = Windows accent color
+    public string Accent { get; set; } = "";   // "" = the design's own, "windows" = system accent, or a hex color
+    public bool Smooth { get; set; } = true;
     public bool HeatColors { get; set; }
     public int Opacity { get; set; } = 85;
     public int Scale { get; set; } = 100;
@@ -99,7 +102,7 @@ class Settings
         if (Language != "tr") Language = "en";
         if (AppTheme is not ("Light" or "Dark")) AppTheme = "System";
         IntervalMs = Math.Clamp(IntervalMs, 250, 5000);
-        Design = Math.Clamp(Design, 0, OverlayView.DesignCount - 1);
+        Design = Math.Clamp(Design, 0, OverlayView.Designs.Length - 1);
         Opacity = Math.Clamp(Opacity, 0, 100);
         Scale = Math.Clamp(Scale, 60, 250);
         Radius = Math.Clamp(Radius, 0, 20);

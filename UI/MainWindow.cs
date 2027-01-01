@@ -6,6 +6,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
+using System.Windows.Media.Animation;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using static ShowMyTemps.Lang;
@@ -16,11 +17,13 @@ namespace ShowMyTemps;
 sealed class MainWindow : Window
 {
     readonly App _app;
-    readonly ListBox _nav = new() { Background = Brushes.Transparent, BorderThickness = new(0), Margin = new(8, 12, 4, 8) };
+    public readonly ListBox Nav = new() { Background = Brushes.Transparent, BorderThickness = new(0), Margin = new(8, 12, 4, 8) };
+    readonly Border _footer = new() { Margin = new(22, 0, 12, 14) };
     readonly ContentControl _page = new() { Focusable = false };
     Action? _onReading;                  // refreshes the open page with new values
     readonly List<Action> _sync = [];    // pulls settings changed elsewhere (hotkey, tray) back into the controls
     bool _syncing;
+    CheckBox? _toggle;
 
     Settings S => _app.Settings;
 
@@ -36,12 +39,17 @@ sealed class MainWindow : Window
         root.ColumnDefinitions.Add(new() { Width = new(210) });
         root.ColumnDefinitions.Add(new());
         Grid.SetColumn(_page, 1);
-        root.Children.Add(_nav);
+        var side = new DockPanel();
+        DockPanel.SetDock(_footer, Dock.Bottom);
+        side.Children.Add(_footer);
+        side.Children.Add(Nav);
+        root.Children.Add(side);
         root.Children.Add(_page);
-        Content = root;
+        if (S.Welcomed) Content = root;
+        else Content = Welcome(() => { S.Welcomed = true; _app.Changed(); Content = root; Rebuild(); });
 
-        _nav.ItemContainerStyle = (Style)_app.FindResource("NavItem");
-        _nav.SelectionChanged += (_, _) => { if (_nav.SelectedIndex >= 0) OpenPage(_nav.SelectedIndex); };
+        Nav.ItemContainerStyle = (Style)_app.FindResource("NavItem");
+        Nav.SelectionChanged += (_, _) => { if (Nav.SelectedIndex >= 0) OpenPage(Nav.SelectedIndex); };
         Rebuild();
 
         _app.Updated += OnUpdated;
@@ -52,8 +60,8 @@ sealed class MainWindow : Window
 
     public void Rebuild()
     {
-        int at = Math.Max(0, _nav.SelectedIndex);
-        _nav.Items.Clear();
+        int at = Math.Max(0, Nav.SelectedIndex);
+        Nav.Items.Clear();
         foreach (var (icon, name) in new[]
         {
             ("\uE80F", L("Overview", "Genel bakış")), ("\uE7F4", "Overlay"), ("\uE9D5", L("Values", "Değerler")),
@@ -64,9 +72,21 @@ sealed class MainWindow : Window
             item.Children.Add(Glyph(icon, 16));
             item.Children.Add(new TextBlock { Text = name, Margin = new(14, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
             AutomationProperties.SetName(item, name);
-            _nav.Items.Add(item);
+            Nav.Items.Add(item);
         }
-        _nav.SelectedIndex = at;
+        Nav.SelectedIndex = at;
+
+        // the one switch people need most, reachable from every page
+        var foot = new DockPanel();
+        _toggle = new CheckBox { Style = (Style)_app.FindResource("Switch"), IsChecked = S.Shown };
+        AutomationProperties.SetName(_toggle, L("Show overlay", "Overlay'i göster"));
+        _toggle.Click += (_, _) => { S.Shown = _toggle.IsChecked == true; _app.Changed(); Sync(); };
+        DockPanel.SetDock(_toggle, Dock.Right);
+        foot.Children.Add(_toggle);
+        var words = Words("Overlay");
+        words.VerticalAlignment = VerticalAlignment.Center;
+        foot.Children.Add(words);
+        _footer.Child = foot;
     }
 
     void OpenPage(int i)
@@ -84,6 +104,7 @@ sealed class MainWindow : Window
     {
         _syncing = true;
         foreach (var a in _sync) a();
+        if (_toggle != null) _toggle.IsChecked = S.Shown;
         _syncing = false;
     }
 
@@ -181,6 +202,126 @@ sealed class MainWindow : Window
         return b;
     }
 
+    /// The user's own wallpaper, a little darker, so the preview shows what the overlay will look like for real.
+    public static Brush Desktop(string? path)
+    {
+        try
+        {
+            if (path is { Length: > 0 } && System.IO.File.Exists(path))
+            {
+                var img = new BitmapImage();
+                img.BeginInit();
+                (img.UriSource, img.DecodePixelWidth, img.CacheOption) = (new Uri(path), 1000, BitmapCacheOption.OnLoad);
+                img.EndInit();
+                var d = new DrawingGroup { ClipGeometry = new RectangleGeometry(new(0, 0, img.Width, img.Height)) };
+                d.Children.Add(new ImageDrawing(img, new(0, 0, img.Width, img.Height)));
+                d.Children.Add(new GeometryDrawing(new SolidColorBrush(Color.FromArgb(70, 0, 0, 0)), null, new RectangleGeometry(new(0, 0, img.Width, img.Height))));
+                return new DrawingBrush(d) { Stretch = Stretch.UniformToFill };
+            }
+        }
+        catch (Exception e) when (e is System.IO.IOException or NotSupportedException or UnauthorizedAccessException or System.Security.SecurityException or ArgumentException or System.Runtime.InteropServices.COMException) { }
+        return Plate;
+    }
+
+    static readonly Brush Plate = new SolidColorBrush(Color.FromRgb(0x5A, 0x60, 0x66));
+
+    (StackPanel Tile, OverlayView View) Tile(int design)
+    {
+        var v = new OverlayView();
+        var tile = new StackPanel { Width = 164 };
+        tile.Children.Add(new Border { Height = 112, CornerRadius = new(4), Padding = new(9), Background = Plate, Child = new Viewbox { StretchDirection = StretchDirection.DownOnly, Child = v } });
+        var name = Words(OverlayView.Designs[design].Name, 12);
+        name.Margin = new(2, 6, 0, 0);
+        tile.Children.Add(name);
+        AutomationProperties.SetName(tile, OverlayView.Designs[design].Name);
+        Thumb(v, design);
+        return (tile, v);
+    }
+
+    /// Thumbnails all show the same few values, so the designs are what differs.
+    void Thumb(OverlayView v, int design) => v.Show(new Settings { LightOverlay = S.LightOverlay, Accent = S.Accent, HeatColors = S.HeatColors, Opacity = Math.Max(60, S.Opacity), Radius = S.Radius, Items = ["fps", "cpu.temp", "cpu.load", "gpu.temp", "gpu.load"] }, OverlayView.Sample, OverlayView.SampleHistory, design);
+
+    /// A small screen with a button in every corner.
+    Border CornerPicker()
+    {
+        var g = new Grid { Width = 150, Height = 84 };
+        var all = new List<(Button B, bool Right, bool Bottom)>();
+        void Mark()
+        {
+            foreach (var (b, right, bottom) in all)
+                b.SetResourceReference(BackgroundProperty, S.AnchorRight == right && S.AnchorBottom == bottom ? "AccentFillColorDefaultBrush" : "ControlFillColorDefaultBrush");
+        }
+        foreach (var (name, right, bottom) in new[] { (L("Top left", "Sol üst"), false, false), (L("Top right", "Sağ üst"), true, false), (L("Bottom left", "Sol alt"), false, true), (L("Bottom right", "Sağ alt"), true, true) })
+        {
+            var b = new Button
+            {
+                Width = 44, Height = 22, MinWidth = 0, MinHeight = 0, Padding = new(0), Margin = new(5), ToolTip = name,
+                HorizontalAlignment = right ? HorizontalAlignment.Right : HorizontalAlignment.Left, VerticalAlignment = bottom ? VerticalAlignment.Bottom : VerticalAlignment.Top,
+            };
+            AutomationProperties.SetName(b, name);
+            b.Click += (_, _) => { (S.AnchorRight, S.AnchorBottom, S.OffsetX, S.OffsetY) = (right, bottom, 12, 12); _app.Changed(); _app.Overlay.Place(); Mark(); };
+            all.Add((b, right, bottom));
+            g.Children.Add(b);
+        }
+        Mark();
+        var screen = new Border { Child = g, CornerRadius = new(5), BorderThickness = new(2) };
+        screen.SetResourceReference(Border.BorderBrushProperty, "ControlStrongStrokeColorDefaultBrush");
+        return screen;
+    }
+
+    /// First start only: the three things worth choosing before anything else. Every choice shows on the real overlay at once.
+    ScrollViewer Welcome(Action done)
+    {
+        var body = new StackPanel { Margin = new(40, 30, 40, 30), MaxWidth = 800 };
+        var view = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false };
+        void Fill()
+        {
+            body.Children.Clear();
+            void Ask(string q)
+            {
+                var t = Words(q, 16, bold: true);
+                t.Margin = new(0, 24, 0, 10);
+                body.Children.Add(t);
+            }
+            body.Children.Add(Words(L("Let's set up your overlay", "Overlay'ini ayarlayalım"), 30, bold: true));
+            body.Children.Add(Words(L("It is already running in the corner of your screen and changes as you choose.", "Şu an ekranının köşesinde çalışıyor; sen seçtikçe o da değişiyor."), 14, dim: true));
+
+            Ask(L("Language", "Dil"));
+            var langs = new StackPanel { Orientation = Orientation.Horizontal };
+            foreach (var (code, name) in new[] { ("en", "English"), ("tr", "Türkçe") })
+            {
+                var b = new RadioButton { Content = name, IsChecked = S.Language == code, MinWidth = 110, Margin = new(0, 0, 8, 0), Style = (Style)_app.FindResource(typeof(System.Windows.Controls.Primitives.ToggleButton)) };
+                b.Click += (_, _) => Dispatcher.BeginInvoke(() => { _app.SetLanguage(code); Fill(); });
+                langs.Children.Add(b);
+            }
+            body.Children.Add(langs);
+
+            Ask(L("Which one is you?", "Hangisi sana göre?"));
+            int[] picks = [9, 0, 7, 10, 12, 26, 17, 24];
+            var list = new ListBox { Background = Brushes.Transparent, BorderThickness = new(0), Padding = new(0), ItemContainerStyle = (Style)_app.FindResource("DesignItem") };
+            list.ItemsPanel = new ItemsPanelTemplate(new FrameworkElementFactory(typeof(WrapPanel)));
+            ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
+            list.PreviewMouseWheel += (_, e) => { e.Handled = true; view.ScrollToVerticalOffset(view.VerticalOffset - e.Delta); };
+            foreach (int p in picks) list.Items.Add(new ListBoxItem { Content = Tile(p).Tile });
+            list.SelectedIndex = Array.IndexOf(picks, S.Design);
+            list.SelectionChanged += (_, _) => { if (list.SelectedIndex >= 0) { S.Design = picks[list.SelectedIndex]; _app.Changed(); } };
+            body.Children.Add(list);
+            body.Children.Add(Words(L($"There are {OverlayView.Designs.Length - picks.Length} more on the Overlay page.", $"Overlay sayfasında {OverlayView.Designs.Length - picks.Length} tane daha var."), 12, dim: true));
+
+            Ask(L("Which corner?", "Hangi köşede dursun?"));
+            var corner = CornerPicker();
+            corner.HorizontalAlignment = HorizontalAlignment.Left;
+            body.Children.Add(corner);
+
+            var go = Button(L("Done", "Tamam"), done);
+            go.SetResourceReference(StyleProperty, "AccentButtonStyle");
+            (go.Margin, go.MinWidth, go.HorizontalAlignment) = (new(0, 28, 0, 0), 140, HorizontalAlignment.Left);
+            body.Children.Add(go);
+        }
+        Fill();
+        return view;
+    }
+
     // ================= pages =================
 
     ScrollViewer Overview()
@@ -189,62 +330,70 @@ sealed class MainWindow : Window
         var error = Words("", 14);
         error.Visibility = Visibility.Collapsed;
         body.Children.Add(error);
-        var cards = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, Margin = new(0, 0, -8, 0) };
-        view.SizeChanged += (_, e) => cards.Columns = e.NewSize.Width < 620 ? 1 : 2;
-        body.Children.Add(cards);
-
         var updates = new List<Action>();
-        foreach (var group in Metrics.Groups.Where(g => g != "sys"))
+        string Show(Metric m, float? v) { var (n, u) = Metrics.Format(m, v, S.Fahrenheit); return n + u; }
+
+        // name on the left, number on the right, a thin line between rows
+        void Lines(Panel p, IEnumerable<(string Name, Func<string> Value)> rows)
+        {
+            foreach (var (name, value) in rows)
+            {
+                var line = new DockPanel { Margin = new(0, 5, 0, 5) };
+                var v = Words("–", 14, bold: true);
+                DockPanel.SetDock(v, Dock.Right);
+                line.Children.Add(v);
+                line.Children.Add(Words(name, 13, dim: true));
+                var border = new Border { Child = line, BorderThickness = new(0, 0, 0, 1) };
+                border.SetResourceReference(Border.BorderBrushProperty, "DividerStrokeColorDefaultBrush");
+                p.Children.Add(border);
+                updates.Add(() => v.Text = value());
+            }
+        }
+
+        var top = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, Margin = new(0, 0, 0, 22) };
+        foreach (var group in new[] { "cpu", "gpu" })
         {
             var items = Metrics.All.Where(m => m.Group == group).ToList();
-            var stack = new StackPanel();
-            var head = new DockPanel();
-            var device = Words("", 12, dim: true);
-            (device.TextTrimming, device.TextWrapping, device.VerticalAlignment) = (TextTrimming.CharacterEllipsis, TextWrapping.NoWrap, VerticalAlignment.Center);
-            DockPanel.SetDock(device, Dock.Right);
-            head.Children.Add(device);
-            head.Children.Add(Words(Metrics.GroupName(group), 14, bold: true));
-            stack.Children.Add(head);
-            var big = Words("–", 30, bold: true);
-            big.Margin = new(0, 4, 0, 0);
-            stack.Children.Add(big);
-            var graph = new Graph(_app, items[0]) { Height = 52, Margin = new(0, 4, 0, 10) };
-            stack.Children.Add(graph);
-            var rest = new System.Windows.Controls.Primitives.UniformGrid { Columns = 3 };
-            var values = items.Skip(1).Select(m =>
-            {
-                var cell = new StackPanel { Margin = new(0, 0, 4, 6) };
-                var v = Words("–", 14);
-                cell.Children.Add(Words(m.Name, 12, dim: true));
-                cell.Children.Add(v);
-                rest.Children.Add(cell);
-                return (m, v);
-            }).ToList();
-            stack.Children.Add(rest);
-            var card = Card(stack);
-            card.Margin = new(0, 0, 8, 8);
-            cards.Children.Add(card);
-
+            var half = new DockPanel { Margin = new(0, 0, 26, 12) };
+            var dial = new DialView { Width = 176, Height = 176, Margin = new(0, 0, 22, 0), VerticalAlignment = VerticalAlignment.Top };
+            half.Children.Add(dial);
+            var list = new StackPanel();
+            var device = Words("", 16, bold: true);
+            (device.TextTrimming, device.TextWrapping, device.Margin) = (TextTrimming.CharacterEllipsis, TextWrapping.NoWrap, new(0, 2, 0, 6));
+            list.Children.Add(device);
+            Lines(list, items.Skip(1).Select(m => (m.Name, (Func<string>)(() => Show(m, _app.Last[m.Id])))).Append((L("Highest", "En yüksek"), () => Show(items[0], _app.Peaks.TryGetValue(items[0].Id, out var p) ? p : null))));
+            half.Children.Add(list);
+            top.Children.Add(half);
             updates.Add(() =>
             {
-                string Show(Metric m) { var (n, u) = Metrics.Format(m, _app.Last[m.Id], S.Fahrenheit); return n + u; }
-                big.Text = Show(items[0]);
-                device.Text = group switch
-                {
-                    "cpu" => _app.Last.CpuName,
-                    "gpu" => _app.Last.GpuName,
-                    "fps" when _app.Last["fps"] == null => L("No game in front", "Önde oyun yok"),
-                    _ => "",
-                };
-                foreach (var (m, v) in values) v.Text = Show(m);
-                graph.InvalidateVisual();
+                string name = group == "cpu" ? _app.Last.CpuName : _app.Last.GpuName;
+                device.Text = name.Length > 0 ? name : Metrics.GroupName(group);
+                dial.Set(100 * (Metrics.Fraction(items[0], _app.Last) ?? 0), S.Limits[group][1], Show(items[0], _app.Last[items[0].Id]), Metrics.Short(group));
             });
         }
+        body.Children.Add(top);
+
+        Section(body, L("Last two minutes", "Son iki dakika"));
+        var chart = new TempChart(_app) { Height = 150, Margin = new(0, 0, 0, 22) };
+        body.Children.Add(chart);
+
+        var bottom = new System.Windows.Controls.Primitives.UniformGrid { Columns = 4 };
+        foreach (var group in new[] { "fps", "ram", "disk", "net" })
+        {
+            var column = new StackPanel { Margin = new(0, 0, 26, 16) };
+            column.Children.Add(Words(Metrics.GroupName(group), 14, bold: true));
+            Lines(column, Metrics.All.Where(m => m.Group == group).Select(m => (m.Name, (Func<string>)(() => Show(m, _app.Last[m.Id])))));
+            bottom.Children.Add(column);
+        }
+        body.Children.Add(bottom);
+        view.SizeChanged += (_, e) => (top.Columns, bottom.Columns) = (e.NewSize.Width < 760 ? 1 : 2, e.NewSize.Width < 760 ? 2 : 4);
+
         _onReading = () =>
         {
             error.Visibility = _app.Last.Error == null ? Visibility.Collapsed : Visibility.Visible;
             error.Text = L("Sensors could not be read: ", "Sensörler okunamadı: ") + _app.Last.Error;
             foreach (var u in updates) u();
+            chart.InvalidateVisual();
         };
         return view;
     }
@@ -253,12 +402,7 @@ sealed class MainWindow : Window
     {
         var (view, body) = Page("Overlay");
         var preview = new OverlayView { HorizontalAlignment = HorizontalAlignment.Center };
-        var stage = new Border
-        {
-            CornerRadius = new(6), Padding = new(16), Height = 250, Margin = new(0, 0, 0, 12), ClipToBounds = true,
-            Background = new LinearGradientBrush(Color.FromRgb(0x3A, 0x5A, 0x7E), Color.FromRgb(0x8A, 0x6E, 0x8C), 35),
-            Child = new Viewbox { StretchDirection = StretchDirection.DownOnly, Child = preview },
-        };
+        var stage = new Border { CornerRadius = new(6), Padding = new(16), Height = 270, Margin = new(0, 0, 0, 14), Background = Desktop(Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Control Panel\Desktop", "WallPaper", null) as string), Child = new Viewbox { StretchDirection = StretchDirection.DownOnly, Child = preview } };
         body.Children.Add(stage);
 
         var list = new ListBox { Background = Brushes.Transparent, BorderThickness = new(0), Padding = new(0), ItemContainerStyle = (Style)_app.FindResource("DesignItem") };
@@ -267,26 +411,34 @@ sealed class MainWindow : Window
         // the page scrolls, not the list
         list.PreviewMouseWheel += (_, e) => { e.Handled = true; view.ScrollToVerticalOffset(view.VerticalOffset - e.Delta); };
         var thumbs = new List<OverlayView>();
-        for (int i = 0; i < OverlayView.DesignCount; i++)
+        var order = OverlayView.Order;
+        foreach (int design in order)
         {
-            var v = new OverlayView();
+            var (tile, v) = Tile(design);
             thumbs.Add(v);
-            var (en, tr) = OverlayView.Designs[i];
-            var tile = new StackPanel { Width = 140 };
-            tile.Children.Add(new Border
-            {
-                Height = 84, CornerRadius = new(4), Padding = new(8), Background = stage.Background,
-                Child = new Viewbox { StretchDirection = StretchDirection.DownOnly, Child = v },
-            });
-            var name = Words(L(en, tr), 12);
-            name.Margin = new(2, 6, 0, 0);
-            tile.Children.Add(name);
-            AutomationProperties.SetName(tile, L(en, tr));
-            list.Items.Add(tile);
+            list.Items.Add(new ListBoxItem { Content = tile });
         }
-        list.SelectedIndex = S.Design;
-        list.SelectionChanged += (_, _) => { if (_syncing || list.SelectedIndex < 0) return; S.Design = list.SelectedIndex; _app.Changed(); Draw(); };
-        _sync.Add(() => { list.SelectedIndex = S.Design; Draw(); });
+
+        var filter = new DockPanel { Margin = new(0, 0, 8, 10) };
+        var shuffle = Button(L("Surprise me", "Rastgele seç"), () =>
+        {
+            var others = Enumerable.Range(0, list.Items.Count).Where(i => i != list.SelectedIndex && ((ListBoxItem)list.Items[i]).Visibility == Visibility.Visible).ToArray();
+            if (others.Length > 0) list.SelectedIndex = others[Random.Shared.Next(others.Length)];
+        });
+        DockPanel.SetDock(shuffle, Dock.Right);
+        filter.Children.Add(shuffle);
+        var families = new StackPanel { Orientation = Orientation.Horizontal };
+        foreach (var (key, name) in OverlayView.Families)
+        {
+            var b = new RadioButton { Content = name, GroupName = "family", IsChecked = key == "", Style = (Style)_app.FindResource(typeof(System.Windows.Controls.Primitives.ToggleButton)), Margin = new(0, 0, 6, 0) };
+            b.Checked += (_, _) => { for (int i = 0; i < list.Items.Count; i++) ((ListBoxItem)list.Items[i]).Visibility = key == "" || OverlayView.Designs[order[i]].Family == key ? Visibility.Visible : Visibility.Collapsed; };
+            families.Children.Add(b);
+        }
+        filter.Children.Add(families);
+        body.Children.Add(filter);
+        list.SelectedIndex = Array.IndexOf(order, S.Design);
+        list.SelectionChanged += (_, _) => { if (_syncing || list.SelectedIndex < 0) return; S.Design = order[list.SelectedIndex]; _app.Changed(); Draw(); };
+        _sync.Add(() => { list.SelectedIndex = Array.IndexOf(order, S.Design); Draw(); });
         body.Children.Add(list);
 
         void Draw()
@@ -295,11 +447,11 @@ sealed class MainWindow : Window
             // no game is in front while this window is, so FPS would always be missing from the preview
             var r = live ? new Reading { Values = new(_app.Last.Values), CpuName = _app.Last.CpuName, GpuName = _app.Last.GpuName, VramTotal = _app.Last.VramTotal, RamTotal = _app.Last.RamTotal } : OverlayView.Sample;
             if (live) foreach (var id in new[] { "fps", "fps.low", "frametime" }) r.Values.TryAdd(id, OverlayView.Sample[id]!.Value);
-            preview.Show(S, r, live ? _app.History : OverlayView.SampleHistory);
+            preview.Show(S, r, live ? _app.History : OverlayView.SampleHistory, glide: S.Smooth);
         }
         void Restyle()
         {
-            for (int i = 0; i < thumbs.Count; i++) thumbs[i].Show(new Settings { LightOverlay = S.LightOverlay, Accent = S.Accent, HeatColors = S.HeatColors, Opacity = S.Opacity, Radius = S.Radius, Items = ["fps", "cpu.temp", "cpu.load", "gpu.temp", "gpu.load"] }, OverlayView.Sample, OverlayView.SampleHistory, i);
+            for (int i = 0; i < thumbs.Count; i++) Thumb(thumbs[i], order[i]);
             Draw();
         }
         Restyle();
@@ -310,25 +462,20 @@ sealed class MainWindow : Window
         Switch(body, "\uE740", L("Only over fullscreen apps", "Sadece tam ekran uygulamalarda"), null, () => S.FullscreenOnly, v => S.FullscreenOnly = v);
 
         Section(body, L("Look", "Görünüm"));
-        Choice(body, "\uE793", L("Background", "Arka plan"), null, [L("Dark", "Koyu"), L("Light", "Açık")], () => S.LightOverlay ? 1 : 0, v => { S.LightOverlay = v == 1; Restyle(); });
-        string[] colors = ["", "#4CC2FF", "#9B6CFF", "#F062A6", "#FF6B5E", "#F5A623", "#5FC98B", "#E6E6E6"];
+        Choice(body, "\uE793", L("Background", "Arka plan"), L("For the designs under Clean", "Sade bölümündeki tasarımlar için"), [L("Dark", "Koyu"), L("Light", "Açık")], () => S.LightOverlay ? 1 : 0, v => { S.LightOverlay = v == 1; Restyle(); });
+        string[] colors = ["", "windows", "#4FA8E8", "#9B7BE0", "#E87FA8", "#F0584A", "#FF9A3D", "#F2C14E", "#6CC070", "#E6E6E6"];
         Choice(body, "\uE790", L("Accent color", "Vurgu rengi"), null,
-            [L("Windows color", "Windows rengi"), L("Blue", "Mavi"), L("Purple", "Mor"), L("Pink", "Pembe"), L("Red", "Kırmızı"), L("Orange", "Turuncu"), L("Green", "Yeşil"), L("White", "Beyaz")],
+            [L("The design's own", "Tasarımın kendi rengi"), L("Windows color", "Windows rengi"), L("Blue", "Mavi"), L("Purple", "Mor"), L("Pink", "Pembe"), L("Red", "Kırmızı"), L("Orange", "Turuncu"), L("Yellow", "Sarı"), L("Green", "Yeşil"), L("White", "Beyaz")],
             () => Math.Max(0, Array.IndexOf(colors, S.Accent)), v => { S.Accent = colors[v]; Restyle(); });
         Switch(body, "\uE9CA", L("Color bars by value", "Çubukları değere göre renklendir"), L("Green when low, red when high", "Düşükken yeşil, yüksekken kırmızı"), () => S.HeatColors, v => { S.HeatColors = v; Restyle(); });
         Range(body, "\uE8A3", L("Size", "Boyut"), 60, 250, 5, "%", () => S.Scale, v => S.Scale = v);
         Range(body, "\uE7F8", L("Background opacity", "Arka plan opaklığı"), 0, 100, 5, "%", () => S.Opacity, v => { S.Opacity = v; Restyle(); });
         Range(body, "\uE746", L("Corner radius", "Köşe yuvarlaklığı"), 0, 20, 1, " px", () => S.Radius, v => { S.Radius = v; Restyle(); });
 
+        Switch(body, "\uE916", L("Let numbers and needles glide", "Sayılar ve ibreler kayarak değişsin"), L("Pauses by itself during fullscreen games", "Tam ekran oyunlarda kendiliğinden durur"), () => S.Smooth, v => S.Smooth = v);
+
         Section(body, L("Position", "Konum"));
-        var corners = new WrapPanel();
-        foreach (var (text, right, bottom) in new[] { (L("Top left", "Sol üst"), false, false), (L("Top right", "Sağ üst"), true, false), (L("Bottom left", "Sol alt"), false, true), (L("Bottom right", "Sağ alt"), true, true) })
-        {
-            var b = Button(text, () => { (S.AnchorRight, S.AnchorBottom, S.OffsetX, S.OffsetY) = (right, bottom, 12, 12); _app.Changed(); _app.Overlay.Place(); });
-            (b.MinWidth, b.Margin) = (90, new(4, 2, 0, 2));
-            corners.Children.Add(b);
-        }
-        Row(body, "\uE8B9", L("Move to corner", "Köşeye taşı"), null, corners);
+        Row(body, "\uE8B9", L("Corner", "Köşe"), null, CornerPicker());
         var screens = System.Windows.Forms.Screen.AllScreens;
         if (screens.Length > 1)
             Choice(body, "\uE7F4", L("Monitor", "Ekran"), null, [.. screens.Select((x, i) => $"{i + 1} ({x.Bounds.Width} × {x.Bounds.Height})")],
@@ -447,6 +594,7 @@ sealed class MainWindow : Window
             auto.Checked += On;
             auto.Unchecked += On;
         }, TaskScheduler.FromCurrentSynchronizationContext());
+        Switch(body, "\uE768", L("Opening animation", "Açılış animasyonu"), L("Click it to skip", "Tıklayınca atlanır"), () => S.Splash, v => S.Splash = v);
         Switch(body, "\uE73F", L("Start in the tray", "Tepside başlat"), L("The window stays closed", "Pencere kapalı kalır"), () => S.StartHidden, v => S.StartHidden = v);
 
         Section(body, L("Temperature limits", "Sıcaklık sınırları"));
@@ -520,11 +668,61 @@ sealed class MainWindow : Window
     }
 }
 
-/// History line on the overview page, in the Windows accent color.
-sealed class Graph(App app, Metric m) : FrameworkElement
+/// The instrument from the opening screen; the needle moves to each new value.
+sealed class DialView : FrameworkElement
 {
+    static readonly DependencyProperty ValueProperty = DependencyProperty.Register("Value", typeof(double), typeof(DialView), new FrameworkPropertyMetadata(0.0, FrameworkPropertyMetadataOptions.AffectsRender));
+    double _red = 90;
+    string _text = "", _title = "";
+
+    public void Set(double value, double red, string text, string title)
+    {
+        (_red, _text, _title) = (red, text, title);
+        BeginAnimation(ValueProperty, new DoubleAnimation(value, TimeSpan.FromMilliseconds(450)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+    }
+
     protected override void OnRender(DrawingContext dc) =>
-        OverlayView.Graph(dc, new Rect(RenderSize), app.History[m.Id], m, (Brush)FindResource("AccentFillColorDefaultBrush"));
+        OverlayView.Dial(dc, new(ActualWidth / 2, ActualHeight / 2), ActualWidth / 2 - 2, (double)GetValue(ValueProperty), _red, _text, "", _title, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+}
+
+/// CPU and GPU temperature on one scale, each line labelled where it ends.
+sealed class TempChart(App app) : FrameworkElement
+{
+    protected override void OnRender(DrawingContext dc)
+    {
+        var dim = (Brush)FindResource("TextFillColorTertiaryBrush");
+        var grid = new Pen((Brush)FindResource("DividerStrokeColorDefaultBrush"), 1);
+        FormattedText T(string s, Brush b, bool bold = false) => new(s, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new("Segoe UI" + (bold ? " Semibold" : "")), 11, b, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        double left = 34, right = ActualWidth - 40, h = ActualHeight - 8;
+        if (right <= left) return;
+        double Y(double v) => 4 + h * (1 - Math.Clamp((v - 20) / 80, 0, 1));
+        for (int v = 20; v <= 100; v += 20)
+        {
+            dc.DrawLine(grid, new(left, Y(v)), new(right, Y(v)));
+            var t = T((app.Settings.Fahrenheit ? v * 9 / 5 + 32 : v) + "°", dim);
+            dc.DrawText(t, new(left - 8 - t.Width, Y(v) - t.Height / 2));
+        }
+        double last = double.NaN;
+        foreach (var (id, name, color) in new[] { ("cpu.temp", "CPU", Color.FromRgb(0x3E, 0x97, 0xD8)), ("gpu.temp", "GPU", Color.FromRgb(0x55, 0xAD, 0x5A)) })
+        {
+            var s = app.History[id];
+            if (s.Count < 2) continue;
+            double step = (right - left) / (History.Length - 1);
+            var line = new StreamGeometry();
+            using (var c = line.Open())
+            {
+                c.BeginFigure(new(right - (s.Count - 1) * step, Y(s[0])), false, false);
+                for (int i = 1; i < s.Count; i++) c.LineTo(new(right - (s.Count - 1 - i) * step, Y(s[i])), true, true);
+            }
+            var b = new SolidColorBrush(color);
+            dc.DrawGeometry(null, new Pen(b, 2) { LineJoin = PenLineJoin.Round }, line);
+            double y = Y(s[^1]);
+            if (Math.Abs(y - last) < 13) y = last + (y < last ? -13 : 13); // keep the two names apart
+            last = y;
+            var t = T(name, b, true);
+            dc.DrawText(t, new(right + 8, y - t.Height / 2));
+        }
+    }
 }
 
 sealed class SensorVm : INotifyPropertyChanged
